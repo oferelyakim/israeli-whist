@@ -13,7 +13,7 @@ import { getDb, initFirebase, signInAnon, usingEmulators } from '../../../multip
 import { PARTY_SESSION_KEY } from '../entry';
 import { lobbyGame } from '../engine/host-engine';
 import { tidyTitle } from '../engine/normalize';
-import type { BilingualText, Drawing, Fake, PartyLang, PartyPlayer, PartyRoom, RoomUpdates } from '../types';
+import type { Answer, BilingualText, Drawing, Fake, PartyLang, PartyPlayer, PartyRoom, RoomUpdates } from '../types';
 import { DEFAULT_SETTINGS } from '../types';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ'; // no I/O, easy to read off a TV
@@ -191,6 +191,14 @@ export async function submitVote(code: string, tk: string, uid: string, optionId
   await set(roomRef(code, `votes/${tk}/${uid}`), optionId);
 }
 
+export async function submitAnswer(code: string, round: number, uid: string, index: number, answer: Answer): Promise<void> {
+  await set(roomRef(code, `answers/r${round}/${uid}/${index}`), answer);
+}
+
+export async function submitClue(code: string, ck: string, uid: string, clue: Answer): Promise<void> {
+  await set(roomRef(code, `clues/${ck}/${uid}`), clue);
+}
+
 // ─── Translation (Cloud Function) ──────────────────────────────────────────
 
 const TRANSLATE_TIMEOUT_MS = 15000;
@@ -215,15 +223,21 @@ export interface TranslateResult extends BilingualText {
  * Function. Never throws: if the function is missing, slow or failing, the
  * original text is used for both languages so the game keeps moving.
  */
-export async function translateTitle(text: string, lang: PartyLang): Promise<TranslateResult> {
+export type TranslateKind = 'title' | 'answer' | 'clue';
+
+export async function translateTitle(
+  text: string,
+  lang: PartyLang,
+  kind: TranslateKind = 'title',
+  context?: string
+): Promise<TranslateResult> {
   const tidy = tidyTitle(text);
   try {
-    const call = httpsCallable<{ text: string; lang: PartyLang }, BilingualText>(
-      partyFunctions(),
-      'partyTranslate',
-      { timeout: TRANSLATE_TIMEOUT_MS }
-    );
-    const result = await call({ text: tidy, lang });
+    const call = httpsCallable<
+      { text: string; lang: PartyLang; kind: TranslateKind; context?: string },
+      BilingualText
+    >(partyFunctions(), 'partyTranslate', { timeout: TRANSLATE_TIMEOUT_MS });
+    const result = await call({ text: tidy, lang, kind, ...(context ? { context } : {}) });
     const en = tidyTitle(result.data.en ?? '');
     const he = tidyTitle(result.data.he ?? '');
     if (!en || !he) throw new Error('empty translation');
@@ -231,5 +245,36 @@ export async function translateTitle(text: string, lang: PartyLang): Promise<Tra
   } catch (e) {
     console.warn('partyTranslate failed, using the original text', e);
     return { en: tidy, he: tidy, translated: false };
+  }
+}
+
+// ─── Dealt-item history (this host device) ─────────────────────────────────
+
+const HISTORY_KEY = 'party-dealt-history';
+const HISTORY_CAP = 600;
+
+/**
+ * Prompt / word-pair ids this device has already dealt as a host, across
+ * rooms. Fed into `startGame`, so a brand-new room does not open on the
+ * prompts the family saw last time. Per device: a different laptop starts
+ * from a clean slate (picks are still random, just not history-aware).
+ */
+export function loadDealtHistory(): string[] {
+  try {
+    const raw = localStorage.getItem(HISTORY_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveDealtHistory(ids: readonly string[]): void {
+  try {
+    // Newest last; keep the tail so the oldest fall off first.
+    const merged = [...new Set([...loadDealtHistory().filter((id) => !ids.includes(id)), ...ids])];
+    localStorage.setItem(HISTORY_KEY, JSON.stringify(merged.slice(-HISTORY_CAP)));
+  } catch {
+    /* storage unavailable: picks stay random, just not history-aware */
   }
 }

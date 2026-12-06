@@ -7,7 +7,8 @@ Mahjong Solitaire (solo tile matching), Word Wonders (solo word crossword),
 Gem Blocks (solo 9x9 block puzzle), Pips (solo domino-fitting puzzle),
 Strands (solo themed word search), Wordle (solo five-letter guessing),
 Woodoku (solo block puzzle), Escape Room (solo timed puzzle stages), and
-Sketch Bluff (party game: a TV host screen plus phones, see below).
+Party Games (Sketch Bluff, Quick Wits, Odd One Out: a TV host screen plus
+phones, see below).
 Woodoku and Escape Room are currently hidden from the menu.
 Multiplayer is built on Firebase Realtime DB; bots run client-side.
 PWA via vite-plugin-pwa.
@@ -959,7 +960,7 @@ When adding any new game (not just an archetype here), there are **five** wiring
 
 Archetype `hint()` and `validate()` return strings like `'escape.padlock.clue.digitAt|3|7'` — a key + pipe-separated params. The Component (not the archetype) splits and calls `t(key, { pos, digit })`. This keeps archetypes pure (no React/i18n dependency) while letting Components localize. Helper signature is `(t: TFn, raw: string) => string` where `TFn = (k: TranslationKey, p?) => string` — using `string` for `k` is a type error because `t` is strictly typed against `TranslationKey`.
 
-## Sketch Bluff (added 2026-12-06)
+## Party Games: Sketch Bluff, Quick Wits, Odd One Out (added 2026-12-06)
 
 Family party game at `src/games/sketch-bluff/`, Jackbox-style: a laptop on the
 TV is the HOST (room code, QR, drawings, votes, timer, admin controls), and
@@ -1046,11 +1047,59 @@ console, not in this repo (deliberately: adding a `database` block to
 `firebase.json` would make `firebase deploy` overwrite them). If they only
 open `rooms/`, Sketch Bluff fails at create/join with permission-denied.
 
-### Prompts
+### Three games, one room (`room.mode`)
 
-`data/prompts.ts`, 80 hand-written `{id, en, he}` pairs (TS, not JSON). The
-host deals each player an unused prompt per round and tracks `usedPrompts`
-across games in the same room.
+The menu tile is "Party Games". One `party/{code}` room runs any of three
+games, chosen on the TV lobby (`setMode`, only in LOBBY or FINAL), so phones
+stay joined while the host switches. `room.mode` missing means `sketch`.
+
+| mode | game | engine | content | ids | min players |
+|---|---|---|---|---|---|
+| `sketch` | Sketch Bluff | `host-engine.ts` (`stepSketch`) | `data/prompts.ts` (80) | `p###` | 2 |
+| `quips` | Quick Wits | `quips-engine.ts` | `data/quips.ts` (80) | `q###` | 3 |
+| `spy` | Odd One Out | `spy-engine.ts` | `data/spy-pairs.ts` (100) | `s###` | 3 |
+
+`step` handles pause, LOBBY, SCORES and FINAL for every mode, then dispatches
+by mode. Shared helpers live in `engine/common.ts` (keeps the mode engines from
+importing `host-engine`, which imports them). Settings shown per mode come from
+`MODE_SETTINGS`; read a setting with `settingOf` (old rooms lack the new keys).
+
+- **Quick Wits**: ANSWER -> per matchup (VOTE -> READY_REVEAL -> REVEAL) ->
+  SCORES. Players are shuffled; matchup i is prompt i answered by p[i] and
+  p[i+1], so everyone answers two and every prompt has two authors. A matchup
+  nobody answered is skipped; one with a single answer is a forfeit win.
+  250 per vote, +500 for a sweep (at least 2 votes).
+- **Odd One Out** ("similar word" rule): everyone gets the same word except one
+  random player, who gets the pair's other word and is NOT told. Two clue laps
+  (CLUE), then VOTE -> READY_REVEAL -> REVEAL. The current lap's clues stay
+  hidden on the TV until the lap ends. Caught = strictly the most votes (a tie
+  lets them escape). 500 per correct voter, 1000 for an escape. The phone
+  refuses a clue containing the player's own word in either language.
+
+### Content is dealt randomly, never in order
+
+`pickFresh` draws at random from the items not in `usedPrompts`; when a pool
+runs dry, only THAT pool's ids are forgotten. One `usedPrompts` list covers all
+three games, which is why **ids must be unique across every content file**
+(the prefixes above; the test checks). The host device also keeps a history in
+localStorage (`party-dealt-history`, last 600 ids), merged in by
+`startGame(room, now, rng, history)`, so a NEW room on the same TV doesn't
+repeat what was just played. That is per host device, not global.
+
+### RTDB drops empty objects and arrays
+
+`{a: [], b: ['x']}` comes back as `{b: ['x']}`. Every read of a map the engine
+wrote (`reveal.votesByOption`, `reveal.deltas`, `answers`, `clues`) must use
+`?.` / `?? []`. This crashed the TV at the first Quick Wits reveal with no
+votes on one side. The test's fake room (`pruneEmpty`) now drops empties the
+same way, so the bug class shows up there.
+
+### Translation kinds
+
+`partyTranslate` takes `kind`: `title` (flat Sketch Bluff style, lowercased),
+`answer` (keep the joke, adapt puns; sent with the prompt as `context`) and
+`clue` (one word). An old deployed function ignores `kind` and translates
+everything as a title, so redeploy functions after changing them.
 
 ### Local testing with the emulators
 
@@ -1062,7 +1111,9 @@ the fallback path above.
 **Regression test:** `scripts/test-sketch-bluff.mts` plays full games through
 the REAL engine against an in-memory room that applies updates the way
 Firebase does: prompt dealing, waiting rules, truth-equal and duplicate
-bluffs, scoring, pause/resume, skip, disconnects, rounds, play-again.
+bluffs, scoring, pause/resume, skip, disconnects, rounds, play-again, plus
+Quick Wits and Odd One Out games, random no-repeat dealing across rooms and
+mode switching.
 ```
 ./node_modules/.bin/esbuild --bundle scripts/test-sketch-bluff.mts \
   --platform=node --format=esm --outfile=/tmp/test-sb.mjs \

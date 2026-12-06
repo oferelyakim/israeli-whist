@@ -11,7 +11,9 @@ import { PROMPTS, promptById } from '../data/prompts';
 import type {
   BilingualText,
   GameState,
+  PartyMode,
   PartyRoom,
+  Phase,
   RevealResult,
   RoomUpdates,
   VoteOption,
@@ -23,39 +25,33 @@ import {
   SCORE_ARTIST,
   SCORE_FOOL,
   SCORE_TRUTH,
+  modeOf,
   roundKey,
+  settingOf,
   turnKey,
 } from '../types';
 import { sameTitle } from './normalize';
+import type { Rng } from './common';
+import {
+  beginScores,
+  connectedPlayers,
+  finished,
+  isConnected,
+  lobbyGame,
+  nextGame,
+  pickFresh,
+  playersByJoin,
+  scoreUpdates,
+  shuffle,
+} from './common';
+import { beginAnswer, stepQuips } from './quips-engine';
+import { beginSpyRound, stepSpy } from './spy-engine';
 
-export type Rng = () => number;
+export type { Rng } from './common';
+export { connectedPlayers, lobbyGame, playersByJoin } from './common';
 
-export const MIN_PLAYERS = 2;
-
-// ─── Helpers ───────────────────────────────────────────────────────────────
-
-export function playersByJoin(room: PartyRoom): string[] {
-  return Object.entries(room.players ?? {})
-    .sort(([, a], [, b]) => a.joinedAt - b.joinedAt)
-    .map(([uid]) => uid);
-}
-
-export function connectedPlayers(room: PartyRoom): string[] {
-  return playersByJoin(room).filter((uid) => room.players?.[uid]?.connected);
-}
-
-function isConnected(room: PartyRoom, uid: string): boolean {
-  return room.players?.[uid]?.connected === true;
-}
-
-function shuffle<T>(items: readonly T[], rng: Rng): T[] {
-  const out = [...items];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rng() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
+/** Quick Wits and Odd One Out need voters who are not involved, so three. */
+const MIN_PLAYERS_BY_MODE: Record<PartyMode, number> = { sketch: 2, quips: 3, spy: 3 };
 
 export function currentArtist(game: GameState): string | null {
   return game.turnOrder?.[game.turnIndex] ?? null;
@@ -76,66 +72,30 @@ export function realTitleFor(room: PartyRoom, round: number, artist: string): Bi
   return prompt ? { en: prompt.en, he: prompt.he } : null;
 }
 
-function timedOut(game: GameState, now: number, grace: number): boolean {
-  return game.deadline > 0 && now >= game.deadline + grace;
-}
-
-function finished(game: GameState, now: number, grace: number): boolean {
-  return game.forceAdvance === true || timedOut(game, now, grace);
-}
-
 /** Players this round who have not handed in a drawing yet, connected or not. */
 export function missingDrawings(room: PartyRoom): string[] {
   const drawings = room.drawings?.[roundKey(room.game.round)] ?? {};
   return (room.game.roundPlayers ?? []).filter((uid) => !drawings[uid]);
 }
 
-function nextGame(game: GameState, patch: Partial<GameState>): GameState {
-  // forceAdvance only ever applies to the phase it was set in.
-  const merged: GameState = { ...game, forceAdvance: undefined, ...patch, version: game.version + 1 };
-  // RTDB rejects undefined values; drop them instead of writing them.
-  return Object.fromEntries(
-    Object.entries(merged).filter(([, v]) => v !== undefined)
-  ) as unknown as GameState;
-}
-
-export function lobbyGame(version = 0): GameState {
-  return {
-    phase: 'LOBBY',
-    round: 0,
-    deadline: 0,
-    paused: false,
-    pausedRemaining: 0,
-    version,
-    turnIndex: 0,
-  };
-}
-
 // ─── Phase starts ──────────────────────────────────────────────────────────
 
 function beginDraw(room: PartyRoom, game: GameState, round: number, now: number, rng: Rng): RoomUpdates {
   const players = connectedPlayers(room);
-  const used = new Set(game.usedPrompts ?? []);
-  let pool = shuffle(PROMPTS.filter((p) => !used.has(p.id)), rng);
-  if (pool.length < players.length) {
-    // Ran out of fresh prompts in a long game: start reusing them.
-    used.clear();
-    pool = shuffle(PROMPTS, rng);
-  }
+  const { picked, used } = pickFresh(PROMPTS, game.usedPrompts ?? [], players.length, rng);
 
   // One object, not per-uid paths: a multi-path update may not touch both
   // `secret` and `secret/{uid}`, and this also drops last round's prompts.
   const secret: Record<string, { promptId: string; round: number }> = {};
   players.forEach((uid, i) => {
-    secret[uid] = { promptId: pool[i].id, round };
-    used.add(pool[i].id);
+    secret[uid] = { promptId: picked[i].id, round };
   });
   const updates: RoomUpdates = { secret };
 
   updates.game = nextGame(game, {
     phase: 'DRAW',
     round,
-    deadline: now + room.settings.drawSeconds * 1000,
+    deadline: now + settingOf(room.settings, 'drawSeconds') * 1000,
     paused: false,
     pausedRemaining: 0,
     roundPlayers: players,
@@ -144,7 +104,7 @@ function beginDraw(room: PartyRoom, game: GameState, round: number, now: number,
     options: undefined,
     truthFinders: undefined,
     reveal: undefined,
-    usedPrompts: [...used],
+    usedPrompts: used,
   });
   return updates;
 }
@@ -155,19 +115,7 @@ function beginFake(room: PartyRoom, game: GameState, turnOrder: string[], turnIn
       phase: 'FAKE',
       turnOrder,
       turnIndex,
-      deadline: now + room.settings.fakeSeconds * 1000,
-      options: undefined,
-      truthFinders: undefined,
-      reveal: undefined,
-    }),
-  };
-}
-
-function beginScores(game: GameState, now: number): RoomUpdates {
-  return {
-    game: nextGame(game, {
-      phase: 'SCORES',
-      deadline: now + SCORES_MS,
+      deadline: now + settingOf(room.settings, 'fakeSeconds') * 1000,
       options: undefined,
       truthFinders: undefined,
       reveal: undefined,
@@ -247,11 +195,7 @@ export function computeReveal(room: PartyRoom, game: GameState): RevealResult {
 
 function beginReveal(room: PartyRoom, game: GameState, now: number): RoomUpdates {
   const reveal = computeReveal(room, game);
-  const updates: RoomUpdates = {};
-  for (const [uid, delta] of Object.entries(reveal.deltas)) {
-    const player = room.players?.[uid];
-    if (player) updates[`players/${uid}/score`] = player.score + delta;
-  }
+  const updates: RoomUpdates = scoreUpdates(room, reveal.deltas);
   updates.game = nextGame(game, { phase: 'REVEAL', deadline: now + REVEAL_MS, reveal });
   return updates;
 }
@@ -261,11 +205,19 @@ function beginReveal(room: PartyRoom, game: GameState, now: number): RoomUpdates
 /** Advance the game if the current phase is finished. Returns null when there is nothing to do. */
 export function step(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null {
   const game = room.game;
-  if (game.paused) return null;
+  if (game.paused || game.phase === 'LOBBY' || game.phase === 'FINAL') return null;
+  if (game.phase === 'SCORES') return afterScores(room, now, rng);
+  switch (modeOf(room)) {
+    case 'quips': return stepQuips(room, now);
+    case 'spy': return stepSpy(room, now);
+    default: return stepSketch(room, now, rng);
+  }
+}
 
+function stepSketch(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null {
+  const game = room.game;
   switch (game.phase) {
-    case 'LOBBY':
-    case 'FINAL':
+    default:
       return null;
 
     case 'DRAW': {
@@ -300,7 +252,7 @@ export function step(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null
           phase: 'VOTE',
           options,
           truthFinders,
-          deadline: now + room.settings.voteSeconds * 1000,
+          deadline: now + settingOf(room.settings, 'voteSeconds') * 1000,
         }),
       };
     }
@@ -329,24 +281,68 @@ export function step(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null
       return beginScores(game, now);
     }
 
-    case 'SCORES': {
-      if (!finished(game, now, 0)) return null;
-      if (game.round < room.settings.rounds) return beginDraw(room, game, game.round + 1, now, rng);
-      return { game: nextGame(game, { phase: 'FINAL', deadline: 0 }) };
-    }
+    case 'SCORES':
+      return afterScores(room, now, rng);
   }
 }
 
 // ─── Host commands ─────────────────────────────────────────────────────────
 
-/** Start (or restart) a game: scores back to zero, round 1 drawing begins. */
-export function startGame(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null {
+export function minPlayers(room: Pick<PartyRoom, 'mode'>): number {
+  return MIN_PLAYERS_BY_MODE[modeOf(room)];
+}
+
+/** Everything a game writes during play: cleared when a game starts or the room goes back to the lobby. */
+const PLAY_DATA: RoomUpdates = {
+  secret: null,
+  drawings: null,
+  fakes: null,
+  votes: null,
+  realTitles: null,
+  answers: null,
+  clues: null,
+};
+
+/**
+ * Start (or restart) a game of the room's current mode: scores back to zero,
+ * round 1 begins. `history` is the host device's record of prompts it has
+ * already dealt in earlier rooms, so a fresh room does not repeat them.
+ */
+export function startGame(room: PartyRoom, now: number, rng: Rng, history: readonly string[] = []): RoomUpdates | null {
   if (room.game.phase !== 'LOBBY' && room.game.phase !== 'FINAL') return null;
-  if (connectedPlayers(room).length < MIN_PLAYERS) return null;
-  const updates: RoomUpdates = { drawings: null, fakes: null, votes: null, realTitles: null };
+  if (connectedPlayers(room).length < minPlayers(room)) return null;
+  const updates: RoomUpdates = { ...PLAY_DATA };
   for (const uid of playersByJoin(room)) updates[`players/${uid}/score`] = 0;
-  const fresh = { ...lobbyGame(room.game.version), usedPrompts: room.game.usedPrompts };
-  return { ...updates, ...beginDraw(room, fresh, 1, now, rng) };
+  const usedPrompts = [...new Set([...(room.game.usedPrompts ?? []), ...history])];
+  const fresh = { ...lobbyGame(room.game.version), usedPrompts };
+  const begin =
+    modeOf(room) === 'quips' ? beginAnswer(room, fresh, 1, now, rng)
+    : modeOf(room) === 'spy' ? beginSpyRound(room, fresh, 1, now, rng)
+    : beginDraw(room, fresh, 1, now, rng);
+  // A begin's own `secret` replaces PLAY_DATA's null (same key, so no overlap).
+  return { ...updates, ...begin };
+}
+
+/** Switch the room to another game. Lobby or final screen only. */
+export function setMode(room: PartyRoom, mode: PartyMode): RoomUpdates | null {
+  if (room.game.phase !== 'LOBBY' && room.game.phase !== 'FINAL') return null;
+  if (modeOf(room) === mode) return null;
+  return { mode, ...backToLobby(room) };
+}
+
+/** Next round of whichever game is running (called from SCORES). */
+function beginRound(room: PartyRoom, game: GameState, round: number, now: number, rng: Rng): RoomUpdates {
+  if (modeOf(room) === 'quips') return beginAnswer(room, game, round, now, rng);
+  if (modeOf(room) === 'spy') return beginSpyRound(room, game, round, now, rng);
+  return beginDraw(room, game, round, now, rng);
+}
+
+/** SCORES -> next round or FINAL. Shared by all three games. */
+export function afterScores(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null {
+  const game = room.game;
+  if (!finished(game, now, 0)) return null;
+  if (game.round < room.settings.rounds) return beginRound(room, game, game.round + 1, now, rng);
+  return { game: nextGame(game, { phase: 'FINAL', deadline: 0 }) };
 }
 
 export function pauseGame(room: PartyRoom, now: number): RoomUpdates | null {
@@ -390,12 +386,8 @@ export function endGame(room: PartyRoom): RoomUpdates | null {
 
 export function backToLobby(room: PartyRoom): RoomUpdates {
   return {
+    ...PLAY_DATA,
     game: { ...lobbyGame(room.game.version + 1), ...(room.game.usedPrompts ? { usedPrompts: room.game.usedPrompts } : {}) },
-    secret: null,
-    drawings: null,
-    fakes: null,
-    votes: null,
-    realTitles: null,
   };
 }
 
@@ -403,24 +395,23 @@ export function backToLobby(room: PartyRoom): RoomUpdates {
 export function phaseTotalSeconds(room: PartyRoom): number {
   const s = room.settings;
   switch (room.game.phase) {
-    case 'DRAW': return s.drawSeconds;
-    case 'FAKE': return s.fakeSeconds;
-    case 'VOTE': return s.voteSeconds;
+    case 'DRAW': return settingOf(s, 'drawSeconds');
+    case 'FAKE': return settingOf(s, 'fakeSeconds');
+    case 'ANSWER': return settingOf(s, 'answerSeconds');
+    case 'CLUE': return settingOf(s, 'clueSeconds');
+    case 'VOTE': return settingOf(s, 'voteSeconds');
     case 'REVEAL': return REVEAL_MS / 1000;
     case 'SCORES': return SCORES_MS / 1000;
     default: return 0;
   }
 }
 
-/** Which of the four steps a phase belongs to, for the step indicator. -1 outside a turn. */
-export type FlowStep = 0 | 1 | 2 | 3 | -1;
-export function flowStep(phase: GameState['phase']): FlowStep {
-  switch (phase) {
-    case 'DRAW': return 0;
-    case 'FAKE': return 1;
-    case 'VOTE': return 2;
-    case 'READY_REVEAL':
-    case 'REVEAL': return 3;
-    default: return -1;
-  }
+/** Index into the mode's step list (see FLOW_STEPS in components/Flow), or -1 outside a turn. */
+export function flowStep(mode: PartyMode, phase: Phase): number {
+  const order: Record<PartyMode, Phase[][]> = {
+    sketch: [['DRAW'], ['FAKE'], ['VOTE'], ['READY_REVEAL', 'REVEAL']],
+    quips: [['ANSWER'], ['VOTE'], ['READY_REVEAL', 'REVEAL']],
+    spy: [['CLUE'], ['VOTE'], ['READY_REVEAL', 'REVEAL']],
+  };
+  return order[mode].findIndex((phases) => phases.includes(phase));
 }
