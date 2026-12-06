@@ -163,6 +163,16 @@ function marks(game: GameType) {
         </>
       );
 
+    case GameType.SKETCH_BLUFF:
+      return (
+        <>
+          <rect x="3" y="3.5" width="13" height="11" rx="2" />
+          <path d="M6 11.5c1.2-2.6 2.6-3.6 4-1.6s2.4.8 3-1" />
+          <path d="M14.5 21l1-3.6 5.3-5.3a1.5 1.5 0 0 1 2.1 2.1l-5.3 5.3z" />
+          <path d="M8 18.5h3" />
+        </>
+      );
+
     default:
       // Any game added to the registry without an icon still gets a tile.
       return (

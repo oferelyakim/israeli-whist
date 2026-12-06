@@ -19,6 +19,7 @@ export enum GameType {
   PIPS = 'PIPS',
   STRANDS = 'STRANDS',
   WORDLE = 'WORDLE',
+  SKETCH_BLUFF = 'SKETCH_BLUFF',
 }
 
 export enum PlayerType {

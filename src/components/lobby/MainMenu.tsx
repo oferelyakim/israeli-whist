@@ -31,6 +31,9 @@ const SOLO_GAMES: ReadonlySet<GameType> = new Set([
   GameType.PIPS,
   GameType.STRANDS,
   GameType.WORDLE,
+  // Not solo, but it runs its own TV-host rooms instead of the seat-based
+  // ones, so it launches through GameScreen and hides Create/Join Room.
+  GameType.SKETCH_BLUFF,
 ]);
 
 const GAME_I18N: Record<GameType, { name: TranslationKey; description: TranslationKey; rules: TranslationKey[] }> = {
@@ -123,6 +126,11 @@ const GAME_I18N: Record<GameType, { name: TranslationKey; description: Translati
     name: 'registry.wordle.name',
     description: 'registry.wordle.description',
     rules: ['registry.wordle.rule1', 'registry.wordle.rule2', 'registry.wordle.rule3', 'registry.wordle.rule4', 'registry.wordle.rule5'],
+  },
+  [GameType.SKETCH_BLUFF]: {
+    name: 'registry.sketchBluff.name',
+    description: 'registry.sketchBluff.description',
+    rules: ['registry.sketchBluff.rule1', 'registry.sketchBluff.rule2', 'registry.sketchBluff.rule3', 'registry.sketchBluff.rule4', 'registry.sketchBluff.rule5'],
   },
 };
 
