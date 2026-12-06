@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useTranslation } from '../../../i18n/LanguageContext';
 import { promptById } from '../data/prompts';
-import { currentArtist, currentTurnKey, flowStep, phaseTotalSeconds, playersByJoin } from '../engine/host-engine';
+import { currentArtist, currentTurnKey, flowStep, phaseTotalSeconds } from '../engine/host-engine';
+import { rankedPlayers } from '../engine/common';
 import { MAX_TITLE_LENGTH } from '../engine/normalize';
 import { useCountdown, usePartyRoom, useServerNow } from '../hooks/useParty';
 import {
@@ -19,9 +20,11 @@ import {
   watchPresence,
 } from '../net/party-room';
 import type { PartyLang, PartyRoom, Stroke } from '../types';
-import { AVATARS, roundKey } from '../types';
+import { AVATARS, modeOf, roundKey } from '../types';
 import { DrawCanvas } from './DrawCanvas';
-import { CountdownBar, StepBar } from './Flow';
+import { CountdownBar, StepBar, Waiting } from './Flow';
+import { QuipsAnswerPanel, QuipsVotePanel } from './quips/QuipsPhone';
+import { SpyCluePanel, SpyVotePanel } from './spy/SpyPhone';
 
 const DRAFT_KEY = 'sketch-bluff-draft';
 const NAME_KEY = 'sketch-bluff-name';
@@ -193,14 +196,16 @@ function VotePanel({ code, room, uid, lang }: { code: string; room: PartyRoom; u
 function ScorePanel({ room, uid }: { room: PartyRoom; uid: string }) {
   const { t } = useTranslation();
   const me = room.players?.[uid];
-  const delta = room.game.phase === 'REVEAL' ? room.game.reveal?.deltas[uid] ?? 0 : 0;
-  const ranked = playersByJoin(room).sort((a, b) => room.players![b].score - room.players![a].score);
+  const delta = room.game.phase === 'REVEAL' ? room.game.reveal?.deltas?.[uid] ?? 0 : 0;
+  const ranked = rankedPlayers(room);
+  const wasOdd = modeOf(room) === 'spy' && room.game.phase === 'REVEAL' && room.game.spyUid === uid;
   const rank = ranked.indexOf(uid) + 1;
   return (
     <div className="sb-phone-score">
       {room.game.phase === 'REVEAL' && (
         <div className={`sb-delta ${delta > 0 ? 'sb-delta-up' : ''}`}>{delta > 0 ? `+${delta}` : t('sketch.player.noPoints')}</div>
       )}
+      {wasOdd && <div className="sb-badge">{t('spy.player.youWereOdd')}</div>}
       <div className="sb-my-score">{t('sketch.player.score', { n: me?.score ?? 0 })}</div>
       {rank > 0 && <div className="sb-muted">{t('sketch.player.rank', { n: rank, total: ranked.length })}</div>}
       <div className="sb-muted">{t('sketch.player.lookAtTv')}</div>
@@ -208,14 +213,6 @@ function ScorePanel({ room, uid }: { room: PartyRoom; uid: string }) {
   );
 }
 
-function Waiting({ text }: { text: string }) {
-  return (
-    <div className="sb-phone-wait">
-      <div className="sb-wait-dot" />
-      <p>{text}</p>
-    </div>
-  );
-}
 
 // ─── The phone screen ──────────────────────────────────────────────────────
 
@@ -346,6 +343,8 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
 
   const me = room.players?.[uid];
   const inRound = (game.roundPlayers ?? []).includes(uid);
+  const mode = modeOf(room);
+  const step = flowStep(mode, game.phase);
   const timed = game.deadline > 0 && game.phase !== 'LOBBY' && game.phase !== 'FINAL';
 
   let body: React.ReactNode;
@@ -355,6 +354,14 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
     body = <ScorePanel room={room} uid={uid} />;
   } else if (!inRound) {
     body = <Waiting text={t('sketch.player.nextRound')} />;
+  } else if (mode === 'quips' && game.phase === 'ANSWER') {
+    body = <QuipsAnswerPanel key={`${code}:${game.round}`} code={code} room={room} uid={uid} lang={lang} />;
+  } else if (mode === 'quips' && game.phase === 'VOTE') {
+    body = <QuipsVotePanel key={`${game.round}:${game.turnIndex}`} code={code} room={room} uid={uid} lang={lang} />;
+  } else if (mode === 'spy' && game.phase === 'CLUE') {
+    body = <SpyCluePanel code={code} room={room} uid={uid} lang={lang} />;
+  } else if (mode === 'spy' && game.phase === 'VOTE') {
+    body = <SpyVotePanel key={game.round} code={code} room={room} uid={uid} lang={lang} />;
   } else if (game.phase === 'DRAW') {
     body = <DrawPanel key={`${code}:${game.round}`} code={code} room={room} uid={uid} seconds={seconds} serverNow={serverNow} />;
   } else if (game.phase === 'FAKE') {
@@ -375,7 +382,7 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
         <span className="sb-phone-code" dir="ltr">{code}</span>
         <button className="sb-btn sb-btn-small sb-btn-ghost" onClick={handleLeave}>{t('sketch.leave')}</button>
       </header>
-      {inRound && flowStep(game.phase) >= 0 && <StepBar step={flowStep(game.phase)} compact />}
+      {inRound && step >= 0 && <StepBar mode={mode} step={step} compact />}
       {timed && inRound && <CountdownBar seconds={seconds} total={phaseTotalSeconds(room)} paused={game.paused} />}
       <main className="sb-phone-main">{body}</main>
       {game.paused && <div className="sb-paused-overlay">{t('sketch.paused')}</div>}

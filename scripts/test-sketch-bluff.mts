@@ -36,6 +36,22 @@ import {
   roundKey,
 } from '../src/games/sketch-bluff/types';
 import { createRNG } from '../src/utils/random';
+import { pickFresh } from '../src/games/sketch-bluff/engine/common';
+import { answerFor, currentMatch, myMatchups } from '../src/games/sketch-bluff/engine/quips-engine';
+import { spyCaught, spyWordFor, spyWords } from '../src/games/sketch-bluff/engine/spy-engine';
+import { QUIP_PROMPTS } from '../src/games/sketch-bluff/data/quips';
+import { SPY_PAIRS } from '../src/games/sketch-bluff/data/spy-pairs';
+import { setMode, minPlayers } from '../src/games/sketch-bluff/engine/host-engine';
+import {
+  SCORE_QUIP_FORFEIT,
+  SCORE_QUIP_SWEEP,
+  SCORE_QUIP_VOTE,
+  SCORE_SPY_CATCH,
+  SCORE_SPY_ESCAPE,
+  clueKey,
+  quipKey,
+  spyVoteKey,
+} from '../src/games/sketch-bluff/types';
 
 let failures = 0;
 let checks = 0;
@@ -75,6 +91,23 @@ function setPath(tree: Tree, path: string, value: unknown) {
   else node[last] = clone(value);
 }
 
+/** Firebase stores no empty objects or arrays: they come back missing. Mirror that. */
+function pruneEmpty(node: unknown): unknown {
+  if (Array.isArray(node)) {
+    const out = node.map(pruneEmpty).filter((v) => v !== undefined);
+    return out.length ? out : undefined;
+  }
+  if (typeof node === 'object' && node !== null) {
+    const out: Tree = {};
+    for (const [k, v] of Object.entries(node)) {
+      const pruned = pruneEmpty(v);
+      if (pruned !== undefined) out[k] = pruned;
+    }
+    return Object.keys(out).length ? out : undefined;
+  }
+  return node;
+}
+
 function apply(room: PartyRoom, updates: RoomUpdates | null): PartyRoom {
   if (!updates) return room;
   assertNoOverlap(updates);
@@ -82,7 +115,7 @@ function apply(room: PartyRoom, updates: RoomUpdates | null): PartyRoom {
   check(!json.includes('undefined'), 'no undefined values in an update');
   const next = clone(room) as unknown as Tree;
   for (const [path, value] of Object.entries(updates)) setPath(next, path, value);
-  return next as unknown as PartyRoom;
+  return pruneEmpty(next) as unknown as PartyRoom;
 }
 
 // ─── Fixtures ──────────────────────────────────────────────────────────────
@@ -297,7 +330,196 @@ function testDuplicateFakesMerge() {
   check(Boolean(merged), 'the merged option keeps both authors');
 }
 
+
+function testContentIds() {
+  const all = [...PROMPTS.map((p) => p.id), ...QUIP_PROMPTS.map((p) => p.id), ...SPY_PAIRS.map((p) => p.id)];
+  check(new Set(all).size === all.length, 'every prompt / pair id is unique across all three games');
+  check(QUIP_PROMPTS.every((p) => p.en.trim() && p.he.trim()), 'every quip prompt has both languages');
+  check(SPY_PAIRS.every((p) => p.words.every((w) => w.en.trim() && w.he.trim())), 'every spy word has both languages');
+  check(SPY_PAIRS.every((p) => p.words[0].en !== p.words[1].en && p.words[0].he !== p.words[1].he), 'the two words of a pair differ');
+}
+
+function testPickFresh() {
+  const pool = Array.from({ length: 10 }, (_, i) => ({ id: `x${i}` }));
+  // Random order, not list order: over many seeds the first pick varies.
+  const firsts = new Set<string>();
+  for (let seed = 1; seed <= 30; seed++) firsts.add(pickFresh(pool, [], 3, createRNG(seed)).picked[0].id);
+  check(firsts.size >= 5, `picks are random, not in list order (${firsts.size} different first picks)`);
+  // No repeats until the pool is spent.
+  let used: string[] = ['other1'];
+  const seen = new Set<string>();
+  const rng = createRNG(9);
+  for (let i = 0; i < 5; i++) {
+    const r = pickFresh(pool, used, 2, rng);
+    for (const p of r.picked) { check(!seen.has(p.id), `no repeat before the pool runs out (${p.id})`); seen.add(p.id); }
+    used = r.used;
+  }
+  check(seen.size === 10, 'the whole pool gets used');
+  const again = pickFresh(pool, used, 2, rng);
+  check(again.picked.length === 2, 'a spent pool starts over');
+  check(again.used.includes('other1'), "starting over keeps the other games' history");
+  // History from an earlier room is respected.
+  const history = pool.slice(0, 8).map((p) => p.id);
+  const r = pickFresh(pool, history, 2, createRNG(4));
+  check(r.picked.every((p) => !history.includes(p.id)), "a new room skips what the host device already dealt");
+}
+
+function testHistoryAcrossRooms() {
+  const rng = createRNG(21);
+  const room = newRoom(['ann', 'ben', 'cal']);
+  const history = PROMPTS.slice(0, 70).map((p) => p.id);
+  const started = apply(room, startGame(room, 0, rng, history));
+  const dealt = Object.values(started.secret!).map((s) => s.promptId);
+  check(dealt.every((id) => !history.includes(id)), 'sketch: prompts the host dealt before are skipped in a new room');
+}
+
+function testQuips() {
+  const rng = createRNG(11);
+  const uids = ['ann', 'ben', 'cal', 'dan'];
+  let room: PartyRoom = { ...newRoom(uids), mode: 'quips' };
+  room.settings.rounds = 1;
+  let now = 1000;
+  check(minPlayers(room) === 3, 'quick wits needs three players');
+  check(startGame({ ...newRoom(['a', 'b']), mode: 'quips' }, now, rng) === null, 'quick wits will not start with two');
+
+  room = apply(room, startGame(room, now, rng));
+  check(room.game.phase === 'ANSWER', 'quick wits starts on answering');
+  const matchups = room.game.matchups ?? [];
+  check(matchups.length === 4, 'one prompt per player');
+  check(new Set(matchups.map((m) => m.promptId)).size === 4, 'prompts are distinct');
+  for (const uid of uids) check(myMatchups(room.game, uid).length === 2, `${uid} answers exactly two prompts`);
+  check(matchups.every((m) => m.a !== m.b), 'nobody is matched against themselves');
+
+  // Everyone answers except dan's second prompt.
+  const danSecond = myMatchups(room.game, 'dan')[1];
+  for (const uid of uids) {
+    for (const i of myMatchups(room.game, uid)) {
+      if (uid === 'dan' && i === danSecond) continue;
+      room = apply(room, { [`answers/r1/${uid}/${i}`]: { en: `${uid} ${i}`, he: `${uid} ${i}`, original: 'x', at: 1 } });
+    }
+  }
+  check(step(room, now + 1000, rng) === null, 'waits for the last answer');
+  check(answerFor(room, 1, 'dan', danSecond) === null, 'missing answer reads as null');
+  now = room.game.deadline + 2600;
+  room = apply(room, step(room, now, rng));
+
+  const seen: number[] = [];
+  let guard = 0;
+  while (room.game.phase !== 'SCORES' && guard++ < 20) {
+    const m = currentMatch(room.game)!;
+    seen.push(room.game.turnIndex);
+    const forfeit = room.game.turnIndex === danSecond;
+    if (forfeit) {
+      check(room.game.phase === 'READY_REVEAL', 'a matchup with one answer skips the vote');
+      const winner = m.a === 'dan' ? m.b : m.a;
+      const before = room.players![winner].score;
+      room = apply(room, revealNow(room));
+      room = apply(room, step(room, now, rng));
+      check(room.players![winner].score === before + SCORE_QUIP_FORFEIT, 'the player who answered wins a forfeit');
+    } else {
+      check(room.game.phase === 'VOTE', `matchup ${room.game.turnIndex} goes to a vote`);
+      const voters = uids.filter((u) => u !== m.a && u !== m.b);
+      const tk = quipKey(1, room.game.turnIndex);
+      for (const v of voters) room = apply(room, { [`votes/${tk}/${v}`]: 'a' });
+      room = apply(room, step(room, now, rng));
+      check(room.game.phase === 'READY_REVEAL', 'all votes in -> host gate');
+      check(step(room, now + 99999, rng) === null, 'the gate waits for the host');
+      const before = room.players![m.a].score;
+      room = apply(room, revealNow(room));
+      room = apply(room, step(room, now, rng));
+      check(room.game.phase === 'REVEAL', 'reveal');
+      const expected = voters.length * SCORE_QUIP_VOTE + (voters.length >= 2 ? SCORE_QUIP_SWEEP : 0);
+      check(room.players![m.a].score === before + expected, `a clean sweep scores ${expected}`);
+    }
+    now += 20000;
+    room = apply(room, step(room, now, rng));
+  }
+  check(seen.length === 4 && new Set(seen).size === 4, 'every matchup is shown once');
+  check(room.game.phase === 'SCORES', 'after the last matchup -> scores');
+  now += 20000;
+  room = apply(room, step(room, now, rng));
+  check(room.game.phase === 'FINAL', 'one round -> final');
+}
+
+function testSpy() {
+  const rng = createRNG(5);
+  const uids = ['ann', 'ben', 'cal', 'dan'];
+  let room: PartyRoom = { ...newRoom(uids), mode: 'spy' };
+  room.settings.rounds = 1;
+  let now = 1000;
+  room = apply(room, startGame(room, now, rng));
+  check(room.game.phase === 'CLUE' && room.game.clueRound === 1, 'odd one out starts on clue lap 1');
+  const spy = room.game.spyUid!;
+  check(uids.includes(spy), 'someone is the odd one out');
+  const words = spyWords(room.game)!;
+  check(Boolean(words) && words.common.en !== words.odd.en, 'two different words this round');
+  for (const uid of uids) {
+    const w = spyWordFor(room, uid)!;
+    check(w.en === (uid === spy ? words.odd.en : words.common.en), `${uid} got the right word`);
+  }
+
+  for (const lap of [1, 2]) {
+    for (const uid of uids.slice(0, 3)) room = apply(room, { [`clues/${clueKey(1, lap)}/${uid}`]: { en: 'hint', he: 'רמז', original: 'hint', at: 1 } });
+    check(step(room, now + 100, rng) === null, `lap ${lap}: waits for the last clue`);
+    room = apply(room, { [`clues/${clueKey(1, lap)}/dan`]: { en: 'hint', he: 'רמז', original: 'hint', at: 1 } });
+    room = apply(room, step(room, now + 200, rng));
+  }
+  check(room.game.phase === 'VOTE', 'two clue laps -> vote');
+
+  // Everyone except the spy votes for the spy; the spy votes for someone else.
+  const innocent = uids.filter((u) => u !== spy);
+  for (const v of innocent) room = apply(room, { [`votes/${spyVoteKey(1)}/${v}`]: spy });
+  room = apply(room, { [`votes/${spyVoteKey(1)}/${spy}`]: innocent[0] });
+  room = apply(room, step(room, now + 300, rng));
+  check(room.game.phase === 'READY_REVEAL', 'votes in -> host gate');
+  room = apply(room, revealNow(room));
+  room = apply(room, step(room, now + 400, rng));
+  check(room.game.phase === 'REVEAL', 'reveal');
+  check(spyCaught(room.game.reveal!.votesByOption ?? {}, spy), 'the odd one out is caught');
+  check(innocent.every((u) => room.players![u].score === SCORE_SPY_CATCH), 'each catcher scores');
+  check(room.players![spy].score === 0, 'a caught odd one out scores nothing');
+
+  // A tie lets them escape.
+  check(!spyCaught({ [spy]: ['x'], other: ['y'] }, spy), 'a tie is an escape');
+  check(!spyCaught({}, spy), 'no votes is an escape');
+  now += 30000;
+  room = apply(room, step(room, now, rng));
+  check(room.game.phase === 'SCORES', 'reveal -> scores');
+
+  // Escape scoring.
+  let room2: PartyRoom = { ...newRoom(uids), mode: 'spy' };
+  room2 = apply(room2, startGame(room2, 0, createRNG(77)));
+  const spy2 = room2.game.spyUid!;
+  const others2 = uids.filter((u) => u !== spy2);
+  room2 = apply(room2, skipPhase(room2)); room2 = apply(room2, step(room2, 0, rng));
+  room2 = apply(room2, skipPhase(room2)); room2 = apply(room2, step(room2, 0, rng));
+  check(room2.game.phase === 'VOTE', 'skipping both clue laps reaches the vote');
+  room2 = apply(room2, { [`votes/${spyVoteKey(1)}/${others2[0]}`]: others2[1] });
+  room2 = apply(room2, skipPhase(room2)); room2 = apply(room2, step(room2, 0, rng));
+  room2 = apply(room2, revealNow(room2)); room2 = apply(room2, step(room2, 0, rng));
+  check(room2.players![spy2].score === SCORE_SPY_ESCAPE, 'an uncaught odd one out scores the escape bonus');
+}
+
+function testModeSwitch() {
+  let room = newRoom(['ann', 'ben', 'cal']);
+  room = apply(room, setMode(room, 'spy'));
+  check(room.mode === 'spy' && room.game.phase === 'LOBBY', 'the lobby can switch games');
+  room = apply(room, startGame(room, 0, createRNG(1)));
+  check(setMode(room, 'quips') === null, 'no switching games mid-game');
+  room = apply(room, endGame(room));
+  const used = room.game.usedPrompts;
+  room = apply(room, setMode(room, 'quips'));
+  check(room.mode === 'quips' && room.game.phase === 'LOBBY' && !room.secret && !room.clues, 'switching from the final screen clears the last game');
+  check(JSON.stringify(room.game.usedPrompts) === JSON.stringify(used), 'switching keeps the dealt history');
+}
+
 testNormalize();
+testContentIds();
+testPickFresh();
+testHistoryAcrossRooms();
+testQuips();
+testSpy();
+testModeSwitch();
 testPromptsUnique();
 testFullGame();
 testPauseSkipDisconnect();

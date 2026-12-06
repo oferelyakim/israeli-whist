@@ -3,34 +3,40 @@ import QRCode from 'qrcode';
 import { useTranslation } from '../../../i18n/LanguageContext';
 import type { TranslationKey } from '../../../i18n/translations';
 import {
-  MIN_PLAYERS,
   backToLobby,
   connectedPlayers,
   currentArtist,
   currentTurnKey,
   endGame,
   flowStep,
+  minPlayers,
   missingDrawings,
   pauseGame,
   phaseTotalSeconds,
   playersByJoin,
   resumeGame,
   revealNow,
+  setMode,
   skipPhase,
   startGame,
 } from '../engine/host-engine';
+import { rankedPlayers } from '../engine/common';
 import { useHostDriver } from '../hooks/useHostDriver';
 import { useCountdown, usePartyRoom, useServerNow } from '../hooks/useParty';
-import { applyUpdates, closeParty, joinUrl } from '../net/party-room';
-import type { PartyRoom, PartySettings, Phase, VoteOption } from '../types';
-import { SETTING_CHOICES, roundKey } from '../types';
+import { applyUpdates, closeParty, joinUrl, loadDealtHistory, saveDealtHistory } from '../net/party-room';
+import type { PartyMode, PartyRoom, Phase, SettingKey, VoteOption } from '../types';
+import { MODE_SETTINGS, PARTY_MODES, SETTING_CHOICES, modeOf, roundKey, settingOf } from '../types';
 import { DrawingView } from './DrawingView';
-import { Avatar, CountdownRing, StepBar, Who } from './Flow';
+import { Avatar, CountdownRing, Leaderboard, PlayerChips, StepBar, Who } from './Flow';
+import { QuipsHost } from './quips/QuipsHost';
+import { SpyHost } from './spy/SpyHost';
 
 const PHASE_LABEL: Record<Phase, TranslationKey> = {
   LOBBY: 'sketch.phase.lobby',
   DRAW: 'sketch.phase.draw',
   FAKE: 'sketch.phase.fake',
+  ANSWER: 'quips.phase.answer',
+  CLUE: 'spy.phase.clue',
   VOTE: 'sketch.phase.vote',
   READY_REVEAL: 'sketch.phase.reveal',
   REVEAL: 'sketch.phase.reveal',
@@ -38,11 +44,34 @@ const PHASE_LABEL: Record<Phase, TranslationKey> = {
   FINAL: 'sketch.phase.final',
 };
 
-const SETTING_LABEL: Record<keyof PartySettings, TranslationKey> = {
+const SETTING_LABEL: Record<SettingKey, TranslationKey> = {
   rounds: 'sketch.settings.rounds',
   drawSeconds: 'sketch.settings.drawSeconds',
   fakeSeconds: 'sketch.settings.fakeSeconds',
   voteSeconds: 'sketch.settings.voteSeconds',
+  answerSeconds: 'quips.settings.answerSeconds',
+  clueSeconds: 'spy.settings.clueSeconds',
+};
+
+const MODE_INFO: Record<PartyMode, { icon: string; name: TranslationKey; blurb: TranslationKey; howTo: TranslationKey[] }> = {
+  sketch: {
+    icon: '🎨',
+    name: 'party.mode.sketch',
+    blurb: 'party.mode.sketchBlurb',
+    howTo: ['sketch.howTo.draw', 'sketch.howTo.bluff', 'sketch.howTo.vote', 'sketch.howTo.reveal'],
+  },
+  quips: {
+    icon: '😂',
+    name: 'party.mode.quips',
+    blurb: 'party.mode.quipsBlurb',
+    howTo: ['quips.howTo.answer', 'quips.howTo.vote', 'quips.howTo.reveal'],
+  },
+  spy: {
+    icon: '🕵️',
+    name: 'party.mode.spy',
+    blurb: 'party.mode.spyBlurb',
+    howTo: ['spy.howTo.word', 'spy.howTo.clue', 'spy.howTo.vote', 'spy.howTo.reveal'],
+  },
 };
 
 function nameOf(room: PartyRoom, uid: string): string {
@@ -63,28 +92,6 @@ function useQrDataUrl(text: string): string | null {
 
 // ─── Pieces ────────────────────────────────────────────────────────────────
 
-function PlayerChips({ room, done }: { room: PartyRoom; done?: (uid: string) => boolean | null }) {
-  return (
-    <div className="sb-chips">
-      {playersByJoin(room).map((uid) => {
-        const p = room.players![uid];
-        const state = done?.(uid);
-        return (
-          <div
-            key={uid}
-            className={`sb-chip ${p.connected ? '' : 'sb-chip-off'} ${state === true ? 'sb-chip-done' : ''}`}
-          >
-            <Avatar room={room} uid={uid} />
-            <span className="sb-chip-name">{p.name}</span>
-            <span className="sb-chip-lang">{p.lang === 'he' ? 'עב' : 'EN'}</span>
-            {state === true && <span className="sb-chip-check">✓</span>}
-          </div>
-        );
-      })}
-    </div>
-  );
-}
-
 function OptionBoard({ room, options, reveal }: { room: PartyRoom; options: VoteOption[]; reveal: boolean }) {
   const { t } = useTranslation();
   const result = room.game.reveal;
@@ -92,7 +99,7 @@ function OptionBoard({ room, options, reveal }: { room: PartyRoom; options: Vote
   return (
     <div className="sb-options">
       {options.map((o, i) => {
-        const voters = result?.votesByOption[o.id] ?? [];
+        const voters = result?.votesByOption?.[o.id] ?? [];
         return (
           <div
             key={o.id}
@@ -121,27 +128,6 @@ function OptionBoard({ room, options, reveal }: { room: PartyRoom; options: Vote
   );
 }
 
-function Leaderboard({ room, highlightDeltas }: { room: PartyRoom; highlightDeltas?: Record<string, number> }) {
-  const ranked = playersByJoin(room).sort((a, b) => room.players![b].score - room.players![a].score);
-  return (
-    <ol className="sb-board">
-      {ranked.map((uid, i) => {
-        const p = room.players![uid];
-        const delta = highlightDeltas?.[uid] ?? 0;
-        return (
-          <li key={uid} className={`sb-board-row ${i === 0 ? 'sb-board-first' : ''}`}>
-            <span className="sb-board-rank">{i + 1}</span>
-            <Avatar room={room} uid={uid} className="sb-avatar-big" />
-            <span className="sb-board-name">{p.name}</span>
-            {delta > 0 && <span className="sb-board-delta">+{delta}</span>}
-            <span className="sb-board-score">{p.score}</span>
-          </li>
-        );
-      })}
-    </ol>
-  );
-}
-
 // ─── The host screen ───────────────────────────────────────────────────────
 
 interface HostViewProps {
@@ -159,6 +145,13 @@ export function HostView({ code, onExit }: HostViewProps) {
   const game = room?.game;
   const seconds = useCountdown(game?.deadline ?? 0, game?.paused ?? false, game?.pausedRemaining ?? 0, serverNow);
   // Re-renders four times a second via useCountdown, so this tracks the clock too.
+  const mode = room ? modeOf(room) : 'sketch';
+  // Remember what this device has dealt, so a future room skips it.
+  const usedKey = (game?.usedPrompts ?? []).join(',');
+  useEffect(() => {
+    if (usedKey) saveDealtHistory(usedKey.split(','));
+  }, [usedKey]);
+  const start = () => send((r, now) => startGame(r, now, Math.random, loadDealtHistory()));
   const timeUp = Boolean(game && game.deadline > 0 && !game.paused && serverNow() >= game.deadline);
 
   if (status === 'missing') {
@@ -175,10 +168,13 @@ export function HostView({ code, onExit }: HostViewProps) {
   const artist = currentArtist(game);
   const tk = currentTurnKey(game);
   const drawing = artist ? room.drawings?.[roundKey(game.round)]?.[artist] : undefined;
-  const canStart = connectedPlayers(room).length >= MIN_PLAYERS;
+  const need = minPlayers(room);
+  const canStart = connectedPlayers(room).length >= need;
+  const info = MODE_INFO[mode];
+  const step = flowStep(mode, phase);
   const timed = game.deadline > 0 && phase !== 'LOBBY' && phase !== 'FINAL';
 
-  const setSetting = (key: keyof PartySettings, value: number) => {
+  const setSetting = (key: SettingKey, value: number) => {
     applyUpdates(code, { [`settings/${key}`]: value }).catch((e: unknown) => console.error('settings', e));
   };
 
@@ -190,7 +186,7 @@ export function HostView({ code, onExit }: HostViewProps) {
   return (
     <div className="sb-host" dir={language === 'he' ? 'rtl' : 'ltr'}>
       <header className="sb-host-bar">
-        <div className="sb-host-title">{t('registry.sketchBluff.name')}</div>
+        <div className="sb-host-title">{info.icon} {t(info.name)}</div>
         <div className="sb-host-code" dir="ltr">{code}</div>
         {phase !== 'LOBBY' && phase !== 'FINAL' && (
           <div className="sb-host-round">
@@ -223,9 +219,9 @@ export function HostView({ code, onExit }: HostViewProps) {
 
       {game.paused && <div className="sb-paused-banner">{t('sketch.paused')}</div>}
 
-      {flowStep(phase) >= 0 && (
+      {step >= 0 && (
         <div className="sb-flow">
-          <StepBar step={flowStep(phase)} />
+          <StepBar mode={mode} step={step} />
           {timed && <CountdownRing seconds={seconds} total={phaseTotalSeconds(room)} paused={game.paused} />}
         </div>
       )}
@@ -241,12 +237,23 @@ export function HostView({ code, onExit }: HostViewProps) {
               <div className="sb-join-code" dir="ltr">{code}</div>
             </div>
             <div className="sb-lobby-side">
+              <h2>{t('party.pickGame')}</h2>
+              <div className="sb-modes">
+                {PARTY_MODES.map((m) => (
+                  <button
+                    key={m}
+                    className={`sb-mode ${m === mode ? 'sb-mode-on' : ''}`}
+                    onClick={() => send((r) => setMode(r, m))}
+                  >
+                    <span className="sb-mode-icon" aria-hidden>{MODE_INFO[m].icon}</span>
+                    <span className="sb-mode-name">{t(MODE_INFO[m].name)}</span>
+                    <span className="sb-mode-blurb">{t(MODE_INFO[m].blurb)}</span>
+                  </button>
+                ))}
+              </div>
               <h2>{t('sketch.howTo')}</h2>
               <ol className="sb-howto">
-                <li>✏️ {t('sketch.howTo.draw')}</li>
-                <li>🤥 {t('sketch.howTo.bluff')}</li>
-                <li>🗳️ {t('sketch.howTo.vote')}</li>
-                <li>🎉 {t('sketch.howTo.reveal')}</li>
+                {info.howTo.map((key) => <li key={key}>{t(key)}</li>)}
               </ol>
               <h2>{t('sketch.players', { n: connectedPlayers(room).length })}</h2>
               {playersByJoin(room).length === 0
@@ -254,14 +261,14 @@ export function HostView({ code, onExit }: HostViewProps) {
                 : <PlayerChips room={room} />}
               <h2>{t('sketch.settings')}</h2>
               <div className="sb-settings">
-                {(Object.keys(SETTING_CHOICES) as (keyof PartySettings)[]).map((key) => (
+                {MODE_SETTINGS[mode].map((key) => (
                   <div key={key} className="sb-setting">
                     <span>{t(SETTING_LABEL[key])}</span>
                     <div className="sb-seg">
                       {SETTING_CHOICES[key].map((v) => (
                         <button
                           key={v}
-                          className={`sb-seg-btn ${room.settings[key] === v ? 'sb-seg-on' : ''}`}
+                          className={`sb-seg-btn ${settingOf(room.settings, key) === v ? 'sb-seg-on' : ''}`}
                           onClick={() => setSetting(key, v)}
                         >
                           {v}
@@ -271,14 +278,21 @@ export function HostView({ code, onExit }: HostViewProps) {
                   </div>
                 ))}
               </div>
-              <button className="sb-btn sb-btn-big" disabled={!canStart} onClick={() => send((r, now) => startGame(r, now, Math.random))}>
-                {canStart ? t('sketch.start') : t('sketch.needPlayers', { n: MIN_PLAYERS })}
+              <button className="sb-btn sb-btn-big" disabled={!canStart} onClick={start}>
+                {canStart ? t('sketch.start') : t('sketch.needPlayers', { n: need })}
               </button>
             </div>
           </div>
         )}
 
-        {phase === 'DRAW' && (
+        {mode === 'quips' && phase !== 'LOBBY' && phase !== 'SCORES' && phase !== 'FINAL' && (
+          <QuipsHost room={room} send={send} />
+        )}
+        {mode === 'spy' && phase !== 'LOBBY' && phase !== 'SCORES' && phase !== 'FINAL' && (
+          <SpyHost room={room} send={send} />
+        )}
+
+        {mode === 'sketch' && phase === 'DRAW' && (
           <div className="sb-stage">
             <h1 className="sb-headline">{t('sketch.host.draw')}</h1>
             <p className="sb-instruction">{t('sketch.host.drawHint')}</p>
@@ -298,7 +312,7 @@ export function HostView({ code, onExit }: HostViewProps) {
           </div>
         )}
 
-        {(phase === 'FAKE' || phase === 'VOTE' || phase === 'READY_REVEAL' || phase === 'REVEAL') && artist && (
+        {mode === 'sketch' && (phase === 'FAKE' || phase === 'VOTE' || phase === 'READY_REVEAL' || phase === 'REVEAL') && artist && (
           <div className="sb-turn">
             <div className="sb-turn-art">
               <DrawingView key={tk ?? ''} drawing={drawing} animate={phase === 'FAKE'} />
@@ -368,7 +382,7 @@ export function HostView({ code, onExit }: HostViewProps) {
         {phase === 'FINAL' && (
           <div className="sb-stage">
             {(() => {
-              const winner = playersByJoin(room).sort((a, b) => room.players![b].score - room.players![a].score)[0] ?? '';
+              const winner = rankedPlayers(room)[0] ?? '';
               return (
                 <h1 className="sb-headline">
                   <Avatar room={room} uid={winner} className="sb-avatar-huge" /> {t('sketch.winner', { name: nameOf(room, winner) })}
@@ -377,8 +391,8 @@ export function HostView({ code, onExit }: HostViewProps) {
             })()}
             <Leaderboard room={room} />
             <div className="sb-row">
-              <button className="sb-btn sb-btn-big" disabled={!canStart} onClick={() => send((r, now) => startGame(r, now, Math.random))}>{t('sketch.playAgain')}</button>
-              <button className="sb-btn sb-btn-big sb-btn-ghost" onClick={() => send((r) => backToLobby(r))}>{t('sketch.backToLobby')}</button>
+              <button className="sb-btn sb-btn-big" disabled={!canStart} onClick={start}>{t('sketch.playAgain')}</button>
+              <button className="sb-btn sb-btn-big sb-btn-ghost" onClick={() => send((r) => backToLobby(r))}>{t('party.otherGame')}</button>
             </div>
           </div>
         )}

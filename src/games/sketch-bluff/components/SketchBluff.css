@@ -414,8 +414,103 @@
 .sb-option-who { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 2px; }
 .sb-option-voters { display: inline-flex; gap: 4px; flex-wrap: wrap; align-items: center; }
 
+/* ─── Game picker (lobby) ──────────────────────────────────────────────── */
+
+.sb-modes { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-bottom: 8px; }
+.sb-mode {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 12px 10px;
+  border-radius: 16px;
+  border: 2px solid var(--sb-line);
+  background: var(--sb-panel);
+  color: inherit;
+  cursor: pointer;
+  text-align: center;
+}
+.sb-mode-on { border-color: var(--sb-yellow); background: rgba(255, 210, 63, 0.15); }
+.sb-mode-icon { font-size: 2em; line-height: 1; }
+.sb-mode-name { font-weight: 800; }
+.sb-mode-blurb { font-size: 0.75em; opacity: 0.75; }
+
+.sb-bi { display: flex; flex-direction: column; gap: 2px; }
+.sb-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: var(--sb-yellow);
+  color: #1b1530;
+  font-weight: 900;
+  font-size: 0.8em;
+  letter-spacing: 0.05em;
+}
+.sb-headline-small { font-size: 1.6em; margin: 0; }
+.sb-btn-narrow { width: auto; min-width: 40%; }
+.sb-small { font-size: 0.85rem; }
+
+/* ─── Quick Wits (TV) ──────────────────────────────────────────────────── */
+
+.sb-quip { gap: 20px; }
+.sb-quip-count { opacity: 0.7; font-weight: 700; }
+.sb-quip-prompt { font-size: 1.8em; font-weight: 900; text-align: center; color: var(--sb-yellow); max-width: 1100px; width: 100%; }
+.sb-quip-prompt .sb-option-he, .sb-quip-prompt .sb-option-en { text-align: center; }
+.sb-quip-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 24px; width: min(100%, 1200px); }
+.sb-quip-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 22px 26px;
+  border-radius: 22px;
+  background: var(--sb-panel);
+  border: 3px solid var(--sb-line);
+  font-size: 1.25em;
+  animation: sb-pop 0.4s ease backwards;
+}
+.sb-quip-win { border-color: var(--sb-mint); background: rgba(61, 220, 151, 0.12); }
+.sb-quip-result { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 0.85em; }
+
+/* ─── Odd One Out (TV + phone) ─────────────────────────────────────────── */
+
+.sb-spy { gap: 18px; }
+.sb-clues { display: flex; flex-direction: column; gap: 8px; width: min(100%, 1100px); }
+.sb-clue-row {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) repeat(2, minmax(0, 1.4fr)) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 16px;
+  border-radius: 14px;
+  background: var(--sb-panel);
+  border: 2px solid transparent;
+}
+.sb-clue-spy { border-color: var(--sb-pink); background: rgba(255, 92, 138, 0.15); }
+.sb-clue { font-size: 0.95em; }
+.sb-clue .sb-option-he { font-size: 1.05em; }
+.sb-clue-empty { opacity: 0.35; text-align: center; }
+.sb-clue-hidden { color: var(--sb-mint); font-weight: 900; text-align: center; }
+.sb-spy-reveal { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.sb-spy-words { display: flex; gap: 20px; flex-wrap: wrap; justify-content: center; }
+.sb-spy-word { padding: 12px 22px; border-radius: 16px; background: var(--sb-panel); border: 2px solid var(--sb-mint); min-width: 220px; }
+.sb-spy-word-odd { border-color: var(--sb-pink); }
+
+.sb-word-card {
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(255, 210, 63, 0.1);
+  border: 2px solid var(--sb-yellow);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.sb-vote-player { display: flex; align-items: center; gap: 10px; }
+.sb-vote-player-name { font-weight: 800; }
+.sb-vote-player-clues { margin-inline-start: auto; opacity: 0.8; font-weight: 600; font-size: 0.95rem; }
+
 @media (max-width: 900px) {
-  .sb-lobby, .sb-turn { grid-template-columns: 1fr; }
+  .sb-lobby, .sb-turn, .sb-quip-cards { grid-template-columns: 1fr; }
+  .sb-clue-row { grid-template-columns: 1fr 1fr; }
   .sb-qr { width: min(60vw, 300px); }
 }
 

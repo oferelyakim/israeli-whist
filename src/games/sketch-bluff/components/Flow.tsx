@@ -1,22 +1,36 @@
 import { useTranslation } from '../../../i18n/LanguageContext';
 import type { TranslationKey } from '../../../i18n/translations';
-import type { FlowStep } from '../engine/host-engine';
-import type { PartyRoom } from '../types';
+import { playersByJoin, rankedPlayers } from '../engine/common';
+import type { PartyMode, PartyRoom } from '../types';
 
-const STEPS: { icon: string; label: TranslationKey }[] = [
-  { icon: '✏️', label: 'sketch.step.draw' },
-  { icon: '🤥', label: 'sketch.step.bluff' },
-  { icon: '🗳️', label: 'sketch.step.vote' },
-  { icon: '🎉', label: 'sketch.step.reveal' },
-];
+interface StepDef { icon: string; label: TranslationKey }
 
-/** Draw → Bluff → Vote → Reveal, with the current step lit. */
-export function StepBar({ step, compact = false }: { step: FlowStep; compact?: boolean }) {
+const FLOW_STEPS: Record<PartyMode, StepDef[]> = {
+  sketch: [
+    { icon: '✏️', label: 'sketch.step.draw' },
+    { icon: '🤥', label: 'sketch.step.bluff' },
+    { icon: '🗳️', label: 'sketch.step.vote' },
+    { icon: '🎉', label: 'sketch.step.reveal' },
+  ],
+  quips: [
+    { icon: '✍️', label: 'sketch.step.answer' },
+    { icon: '🗳️', label: 'sketch.step.vote' },
+    { icon: '🎉', label: 'sketch.step.reveal' },
+  ],
+  spy: [
+    { icon: '💬', label: 'sketch.step.clues' },
+    { icon: '🕵️', label: 'sketch.step.vote' },
+    { icon: '🎉', label: 'sketch.step.reveal' },
+  ],
+};
+
+/** The game's steps (e.g. Draw → Bluff → Vote → Reveal), with the current one lit. */
+export function StepBar({ mode, step, compact = false }: { mode: PartyMode; step: number; compact?: boolean }) {
   const { t } = useTranslation();
   if (step < 0) return null;
   return (
     <ol className={`sb-steps ${compact ? 'sb-steps-compact' : ''}`}>
-      {STEPS.map((s, i) => (
+      {FLOW_STEPS[mode].map((s, i) => (
         <li key={s.label} className={`sb-step ${i === step ? 'sb-step-on' : ''} ${i < step ? 'sb-step-done' : ''}`}>
           <span className="sb-step-icon" aria-hidden>{s.icon}</span>
           <span className="sb-step-label">{t(s.label)}</span>
@@ -75,5 +89,68 @@ export function Who({ room, uid }: { room: PartyRoom; uid: string }) {
       <Avatar room={room} uid={uid} />
       {room.players?.[uid]?.name ?? '?'}
     </span>
+  );
+}
+
+/** Everyone in the room as chips; `done` marks who has handed in (true), who is pending (false) or not involved (null). */
+export function PlayerChips({ room, done }: { room: PartyRoom; done?: (uid: string) => boolean | null }) {
+  return (
+    <div className="sb-chips">
+      {playersByJoin(room).map((uid) => {
+        const p = room.players![uid];
+        const state = done?.(uid);
+        return (
+          <div
+            key={uid}
+            className={`sb-chip ${p.connected ? '' : 'sb-chip-off'} ${state === true ? 'sb-chip-done' : ''}`}
+          >
+            <Avatar room={room} uid={uid} />
+            <span className="sb-chip-name">{p.name}</span>
+            <span className="sb-chip-lang">{p.lang === 'he' ? 'עב' : 'EN'}</span>
+            {state === true && <span className="sb-chip-check">✓</span>}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+export function Leaderboard({ room, highlightDeltas }: { room: PartyRoom; highlightDeltas?: Record<string, number> }) {
+  return (
+    <ol className="sb-board">
+      {rankedPlayers(room).map((uid, i) => {
+        const p = room.players![uid];
+        const delta = highlightDeltas?.[uid] ?? 0;
+        return (
+          <li key={uid} className={`sb-board-row ${i === 0 ? 'sb-board-first' : ''}`}>
+            <span className="sb-board-rank">{i + 1}</span>
+            <Avatar room={room} uid={uid} className="sb-avatar-big" />
+            <span className="sb-board-name">{p.name}</span>
+            {delta > 0 && <span className="sb-board-delta">+{delta}</span>}
+            <span className="sb-board-score">{p.score}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
+
+/** Two languages, one under the other: Hebrew on top (right-aligned), English below. */
+export function Bilingual({ text, className = '' }: { text: { en: string; he: string }; className?: string }) {
+  return (
+    <div className={`sb-bi ${className}`}>
+      <div className="sb-option-he" dir="rtl">{text.he}</div>
+      <div className="sb-option-en" dir="ltr">{text.en}</div>
+    </div>
+  );
+}
+
+/** Phone: a pulsing dot and a line of text while the player waits for others. */
+export function Waiting({ text }: { text: string }) {
+  return (
+    <div className="sb-phone-wait">
+      <div className="sb-wait-dot" />
+      <p>{text}</p>
+    </div>
   );
 }
