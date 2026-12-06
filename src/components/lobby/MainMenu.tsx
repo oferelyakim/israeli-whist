@@ -346,8 +346,8 @@ export function MainMenu({ onStartGame, onCreateRoom, onJoinRoom }: MainMenuProp
       const playerCount = selectedGame === GameType.WHIST ? 4 : numPlayers;
       saveLastGame(selectedGame);
       onCreateRoom(selectedGame, playerCount, playerName);
-    } catch (e: any) {
-      setError(e.message || 'Failed to create room');
+    } catch (e: unknown) {
+      setError((e instanceof Error && e.message) || 'Failed to create room');
     } finally {
       setLoading(false);
     }
@@ -363,8 +363,8 @@ export function MainMenu({ onStartGame, onCreateRoom, onJoinRoom }: MainMenuProp
     setError('');
     try {
       onJoinRoom(joinCode.trim().toUpperCase(), playerName);
-    } catch (e: any) {
-      setError(e.message || 'Failed to join room');
+    } catch (e: unknown) {
+      setError((e instanceof Error && e.message) || 'Failed to join room');
     } finally {
       setLoading(false);
     }
@@ -407,8 +407,9 @@ export function MainMenu({ onStartGame, onCreateRoom, onJoinRoom }: MainMenuProp
           ))}
         </div>
 
-        {/* Player count selector for variable-player games */}
-        {selectedGame !== GameType.WHIST && gameConfig.minPlayers !== gameConfig.maxPlayers && (
+        {/* Player count selector for variable-player games. Sketch Bluff has
+            none: whoever joins from a phone is in. */}
+        {selectedGame !== GameType.WHIST && selectedGame !== GameType.SKETCH_BLUFF && gameConfig.minPlayers !== gameConfig.maxPlayers && (
           <div className="player-count-selector">
             <label className="menu-label">
               {t('menu.numPlayers')}

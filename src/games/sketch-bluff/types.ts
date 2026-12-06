@@ -39,15 +39,27 @@ export const SETTING_CHOICES = {
   voteSeconds: [20, 30, 45],
 } as const satisfies Record<keyof PartySettings, readonly number[]>;
 
+/** Player icons. Common animals and objects only: rarer emoji fall back to blank boxes on some phones. */
+export const AVATARS = [
+  '🐶', '🐱', '🦊', '🐼', '🐸', '🐵', '🦁', '🐯', '🐨', '🐷', '🐙', '🦄',
+  '🐢', '🐧', '🦉', '🐝', '🐳', '🦒', '🐰', '🐮', '🍕', '🌵', '🚀', '🎸',
+] as const;
+
 export interface PartyPlayer {
   name: string;
+  /** One of AVATARS; missing on players who joined before avatars existed. */
+  avatar?: string;
   lang: PartyLang;
   score: number;
   connected: boolean;
   joinedAt: number;
 }
 
-export type Phase = 'LOBBY' | 'DRAW' | 'FAKE' | 'VOTE' | 'REVEAL' | 'SCORES' | 'FINAL';
+/**
+ * READY_REVEAL: every vote is in (or time ran out) and the game waits for the
+ * host to press Reveal, so the room can build up to it together.
+ */
+export type Phase = 'LOBBY' | 'DRAW' | 'FAKE' | 'VOTE' | 'READY_REVEAL' | 'REVEAL' | 'SCORES' | 'FINAL';
 
 /** One pen stroke. Points are a flat [x0, y0, x1, y1, ...] list on a 0..1000 square. */
 export interface Stroke {
@@ -91,6 +103,8 @@ export interface GameState {
   pausedRemaining: number;
   /** Bumped on every transition so the host never applies one twice. */
   version: number;
+  /** Set by the host's Skip: end the current phase now, whoever is still missing. */
+  forceAdvance?: boolean;
   /** Players taking part in this round (snapshot at DRAW start). */
   roundPlayers?: string[];
   /** Artists whose drawings are shown this round, in order. */
@@ -140,7 +154,7 @@ export const SCORE_FOOL = 500; // fake author, per player fooled
 
 /** Extra time after a deadline for late phone writes to land. */
 export const GRACE_MS = 2500;
-export const REVEAL_MS = 12000;
+export const REVEAL_MS = 15000;
 export const SCORES_MS = 10000;
 
 export function roundKey(round: number): string {

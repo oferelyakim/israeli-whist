@@ -110,16 +110,16 @@ export class PartyNotFoundError extends Error {
 }
 
 /** Join, or rejoin as the same player if this browser has been here before. */
-export async function joinParty(code: string, name: string, lang: PartyLang): Promise<string> {
+export async function joinParty(code: string, name: string, lang: PartyLang, avatar?: string): Promise<string> {
   const uid = await signInAnon();
   const exists = await get(roomRef(code, 'hostUid'));
   if (!exists.exists()) throw new PartyNotFoundError(code);
 
   const playerSnap = await get(roomRef(code, `players/${uid}`));
   if (playerSnap.exists()) {
-    await update(roomRef(code, `players/${uid}`), { name, lang, connected: true });
+    await update(roomRef(code, `players/${uid}`), { name, lang, connected: true, ...(avatar ? { avatar } : {}) });
   } else {
-    const player: PartyPlayer = { name, lang, score: 0, connected: true, joinedAt: Date.now() };
+    const player: PartyPlayer = { name, lang, score: 0, connected: true, joinedAt: Date.now(), ...(avatar ? { avatar } : {}) };
     await set(roomRef(code, `players/${uid}`), player);
   }
   return uid;

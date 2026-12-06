@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { useTranslation } from '../../../i18n/LanguageContext';
 import { promptById } from '../data/prompts';
-import { currentArtist, currentTurnKey, playersByJoin } from '../engine/host-engine';
+import { currentArtist, currentTurnKey, flowStep, phaseTotalSeconds, playersByJoin } from '../engine/host-engine';
 import { MAX_TITLE_LENGTH } from '../engine/normalize';
 import { useCountdown, usePartyRoom, useServerNow } from '../hooks/useParty';
 import {
@@ -19,8 +19,9 @@ import {
   watchPresence,
 } from '../net/party-room';
 import type { PartyLang, PartyRoom, Stroke } from '../types';
-import { roundKey } from '../types';
+import { AVATARS, roundKey } from '../types';
 import { DrawCanvas } from './DrawCanvas';
+import { CountdownBar, StepBar } from './Flow';
 
 const DRAFT_KEY = 'sketch-bluff-draft';
 const NAME_KEY = 'sketch-bluff-name';
@@ -98,6 +99,7 @@ function DrawPanel({ code, room, uid, seconds, serverNow }: {
   }, [seconds, game.paused, game.deadline, submitted, code, game.round, uid, strokes, serverNow]);
 
   if (submitted) return <Waiting text={t('sketch.player.drawn')} />;
+  if (seconds === 0 && game.deadline > 0 && !game.paused) return <Waiting text={t('sketch.player.timeUpSending')} />;
   if (!prompt) return <Waiting text={t('sketch.player.nextRound')} />;
 
   return (
@@ -230,7 +232,9 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
   const [lang, setLang] = useState<PartyLang>(language);
   const [error, setError] = useState('');
   const [joining, setJoining] = useState(false);
-  const { room, status } = usePartyRoom(uid ? code : null);
+  const [avatar, setAvatar] = useState<string>(() => AVATARS[Math.floor(Math.random() * AVATARS.length)]);
+  // Subscribe once the sign-in check is done, so the join form can grey out taken icons.
+  const { room, status } = usePartyRoom(checking ? null : code);
   const serverNow = useServerNow();
   const game = room?.game;
   const seconds = useCountdown(game?.deadline ?? 0, game?.paused ?? false, game?.pausedRemaining ?? 0, serverNow);
@@ -241,7 +245,7 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
     findMyPlayer(code)
       .then(async (found) => {
         if (cancelled || !found) return;
-        await joinParty(code, found.player.name, found.player.lang);
+        await joinParty(code, found.player.name, found.player.lang, found.player.avatar);
         if (cancelled) return;
         setLanguage(found.player.lang);
         setLang(found.player.lang);
@@ -262,7 +266,7 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
     setJoining(true);
     setError('');
     try {
-      const id = await joinParty(code, trimmed, lang);
+      const id = await joinParty(code, trimmed, lang, myAvatar);
       try { localStorage.setItem(NAME_KEY, trimmed); } catch { /* ignore */ }
       setLanguage(lang);
       saveSession({ code, role: 'player' });
@@ -281,6 +285,9 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
   };
 
   const dir = language === 'he' ? 'rtl' : 'ltr';
+  const taken = new Set(Object.entries(room?.players ?? {}).filter(([id]) => id !== uid).map(([, p]) => p.avatar));
+  // If someone grabbed our pick first, fall back to the first free icon.
+  const myAvatar = !taken.has(avatar) ? avatar : AVATARS.find((a) => !taken.has(a)) ?? avatar;
 
   if (checking) return <div className="sb-phone sb-center" dir={dir}>{t('common.loading')}</div>;
 
@@ -299,11 +306,26 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
             placeholder={t('sketch.yourName')}
             autoFocus
           />
+          <div className="sb-prompt-label">{t('sketch.pickIcon')}</div>
+          <div className="sb-avatar-grid">
+            {AVATARS.map((a) => (
+              <button
+                key={a}
+                type="button"
+                className={`sb-avatar-pick ${a === myAvatar ? 'sb-avatar-pick-on' : ''}`}
+                disabled={taken.has(a)}
+                onClick={() => setAvatar(a)}
+              >
+                {a}
+              </button>
+            ))}
+          </div>
           <div className="sb-prompt-label">{t('sketch.yourLanguage')}</div>
           <div className="sb-seg sb-seg-wide">
             <button type="button" className={`sb-seg-btn ${lang === 'he' ? 'sb-seg-on' : ''}`} onClick={() => { setLang('he'); setLanguage('he'); }}>עברית</button>
             <button type="button" className={`sb-seg-btn ${lang === 'en' ? 'sb-seg-on' : ''}`} onClick={() => { setLang('en'); setLanguage('en'); }}>English</button>
           </div>
+          {status === 'missing' && <div className="sb-error">{t('sketch.noSuchRoom')}</div>}
           {error && <div className="sb-error">{error}</div>}
           <button className="sb-btn sb-btn-big" type="submit" disabled={joining || !name.trim()}>{t('sketch.join')}</button>
           <button className="sb-btn sb-btn-ghost" type="button" onClick={onExit}>{t('common.backToMenu')}</button>
@@ -339,6 +361,8 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
     body = <FakePanel key={currentTurnKey(game) ?? ''} code={code} room={room} uid={uid} lang={lang} />;
   } else if (game.phase === 'VOTE') {
     body = <VotePanel key={currentTurnKey(game) ?? ''} code={code} room={room} uid={uid} lang={lang} />;
+  } else if (game.phase === 'READY_REVEAL') {
+    body = <Waiting text={t('sketch.player.readyReveal')} />;
   } else {
     body = <ScorePanel room={room} uid={uid} />;
   }
@@ -346,11 +370,13 @@ export function PlayerView({ code, onExit }: PlayerViewProps) {
   return (
     <div className="sb-phone" dir={dir}>
       <header className="sb-phone-bar">
+        <span className="sb-avatar sb-avatar-big" aria-hidden>{me?.avatar ?? '🙂'}</span>
         <span className="sb-phone-name">{me?.name}</span>
         <span className="sb-phone-code" dir="ltr">{code}</span>
-        {timed && <span className={`sb-timer sb-timer-small ${seconds <= 5 && !game.paused ? 'sb-timer-low' : ''}`}>{game.paused ? '❚❚' : seconds}</span>}
         <button className="sb-btn sb-btn-small sb-btn-ghost" onClick={handleLeave}>{t('sketch.leave')}</button>
       </header>
+      {inRound && flowStep(game.phase) >= 0 && <StepBar step={flowStep(game.phase)} compact />}
+      {timed && inRound && <CountdownBar seconds={seconds} total={phaseTotalSeconds(room)} paused={game.paused} />}
       <main className="sb-phone-main">{body}</main>
       {game.paused && <div className="sb-paused-overlay">{t('sketch.paused')}</div>}
     </div>

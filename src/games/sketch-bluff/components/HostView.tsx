@@ -9,9 +9,13 @@ import {
   currentArtist,
   currentTurnKey,
   endGame,
+  flowStep,
+  missingDrawings,
   pauseGame,
+  phaseTotalSeconds,
   playersByJoin,
   resumeGame,
+  revealNow,
   skipPhase,
   startGame,
 } from '../engine/host-engine';
@@ -21,12 +25,14 @@ import { applyUpdates, closeParty, joinUrl } from '../net/party-room';
 import type { PartyRoom, PartySettings, Phase, VoteOption } from '../types';
 import { SETTING_CHOICES, roundKey } from '../types';
 import { DrawingView } from './DrawingView';
+import { Avatar, CountdownRing, StepBar, Who } from './Flow';
 
 const PHASE_LABEL: Record<Phase, TranslationKey> = {
   LOBBY: 'sketch.phase.lobby',
   DRAW: 'sketch.phase.draw',
   FAKE: 'sketch.phase.fake',
   VOTE: 'sketch.phase.vote',
+  READY_REVEAL: 'sketch.phase.reveal',
   REVEAL: 'sketch.phase.reveal',
   SCORES: 'sketch.phase.scores',
   FINAL: 'sketch.phase.final',
@@ -68,6 +74,7 @@ function PlayerChips({ room, done }: { room: PartyRoom; done?: (uid: string) => 
             key={uid}
             className={`sb-chip ${p.connected ? '' : 'sb-chip-off'} ${state === true ? 'sb-chip-done' : ''}`}
           >
+            <Avatar room={room} uid={uid} />
             <span className="sb-chip-name">{p.name}</span>
             <span className="sb-chip-lang">{p.lang === 'he' ? 'עב' : 'EN'}</span>
             {state === true && <span className="sb-chip-check">✓</span>}
@@ -97,13 +104,14 @@ function OptionBoard({ room, options, reveal }: { room: PartyRoom; options: Vote
             {reveal && (
               <div className="sb-option-reveal">
                 <span className="sb-option-who">
-                  {o.isTruth
-                    ? t('sketch.truthBy', { name: artist ? nameOf(room, artist) : '?' })
-                    : t('sketch.lieBy', { name: (o.authors ?? []).map((a) => nameOf(room, a)).join(', ') })}
+                  {o.isTruth ? t('sketch.truth') : t('sketch.lie')}
+                  {(o.isTruth ? (artist ? [artist] : []) : o.authors ?? []).map((a) => <Who key={a} room={room} uid={a} />)}
                 </span>
-                {voters.length > 0 && (
-                  <span className="sb-option-voters">← {voters.map((v) => nameOf(room, v)).join(', ')}</span>
-                )}
+                <span className="sb-option-voters">
+                  {voters.length === 0
+                    ? <span className="sb-muted">{t('sketch.noVotes')}</span>
+                    : voters.map((v) => <Avatar key={v} room={room} uid={v} className="sb-avatar-vote" />)}
+                </span>
               </div>
             )}
           </div>
@@ -123,6 +131,7 @@ function Leaderboard({ room, highlightDeltas }: { room: PartyRoom; highlightDelt
         return (
           <li key={uid} className={`sb-board-row ${i === 0 ? 'sb-board-first' : ''}`}>
             <span className="sb-board-rank">{i + 1}</span>
+            <Avatar room={room} uid={uid} className="sb-avatar-big" />
             <span className="sb-board-name">{p.name}</span>
             {delta > 0 && <span className="sb-board-delta">+{delta}</span>}
             <span className="sb-board-score">{p.score}</span>
@@ -149,6 +158,8 @@ export function HostView({ code, onExit }: HostViewProps) {
   const qr = useQrDataUrl(url);
   const game = room?.game;
   const seconds = useCountdown(game?.deadline ?? 0, game?.paused ?? false, game?.pausedRemaining ?? 0, serverNow);
+  // Re-renders four times a second via useCountdown, so this tracks the clock too.
+  const timeUp = Boolean(game && game.deadline > 0 && !game.paused && serverNow() >= game.deadline);
 
   if (status === 'missing') {
     return (
@@ -186,18 +197,15 @@ export function HostView({ code, onExit }: HostViewProps) {
             {t('sketch.roundOf', { n: game.round, total: room.settings.rounds })} · {t(PHASE_LABEL[phase])}
           </div>
         )}
-        {timed && (
-          <div className={`sb-timer ${seconds <= 5 && !game.paused ? 'sb-timer-low' : ''}`}>
-            {game.paused ? '❚❚' : seconds}
-          </div>
-        )}
         <div className="sb-host-controls">
           {timed && (
             game.paused
               ? <button className="sb-btn sb-btn-small" onClick={() => send(resumeGame)}>{t('sketch.resume')}</button>
               : <button className="sb-btn sb-btn-small" onClick={() => send(pauseGame)}>{t('sketch.pause')}</button>
           )}
-          {timed && <button className="sb-btn sb-btn-small sb-btn-ghost" onClick={() => send(skipPhase)}>{t('sketch.skip')}</button>}
+          {timed && phase !== 'DRAW' && (
+            <button className="sb-btn sb-btn-small sb-btn-ghost" onClick={() => send(skipPhase)}>{t('sketch.skip')}</button>
+          )}
           {phase !== 'LOBBY' && phase !== 'FINAL' && (
             <button
               className="sb-btn sb-btn-small sb-btn-ghost"
@@ -215,6 +223,13 @@ export function HostView({ code, onExit }: HostViewProps) {
 
       {game.paused && <div className="sb-paused-banner">{t('sketch.paused')}</div>}
 
+      {flowStep(phase) >= 0 && (
+        <div className="sb-flow">
+          <StepBar step={flowStep(phase)} />
+          {timed && <CountdownRing seconds={seconds} total={phaseTotalSeconds(room)} paused={game.paused} />}
+        </div>
+      )}
+
       <main className="sb-host-main">
         {phase === 'LOBBY' && (
           <div className="sb-lobby">
@@ -226,6 +241,13 @@ export function HostView({ code, onExit }: HostViewProps) {
               <div className="sb-join-code" dir="ltr">{code}</div>
             </div>
             <div className="sb-lobby-side">
+              <h2>{t('sketch.howTo')}</h2>
+              <ol className="sb-howto">
+                <li>✏️ {t('sketch.howTo.draw')}</li>
+                <li>🤥 {t('sketch.howTo.bluff')}</li>
+                <li>🗳️ {t('sketch.howTo.vote')}</li>
+                <li>🎉 {t('sketch.howTo.reveal')}</li>
+              </ol>
               <h2>{t('sketch.players', { n: connectedPlayers(room).length })}</h2>
               {playersByJoin(room).length === 0
                 ? <p className="sb-muted">{t('sketch.waitingForPlayers')}</p>
@@ -259,23 +281,36 @@ export function HostView({ code, onExit }: HostViewProps) {
         {phase === 'DRAW' && (
           <div className="sb-stage">
             <h1 className="sb-headline">{t('sketch.host.draw')}</h1>
+            <p className="sb-instruction">{t('sketch.host.drawHint')}</p>
             <PlayerChips
               room={room}
               done={(uid) => (game.roundPlayers ?? []).includes(uid) ? Boolean(room.drawings?.[roundKey(game.round)]?.[uid]) : null}
             />
+            {timeUp && missingDrawings(room).length > 0 && (
+              <div className="sb-waiting-box">
+                <p>
+                  {t('sketch.host.stillDrawing')}{' '}
+                  {missingDrawings(room).map((uid) => <Who key={uid} room={room} uid={uid} />)}
+                </p>
+                <button className="sb-btn" onClick={() => send(skipPhase)}>{t('sketch.continueWithout')}</button>
+              </div>
+            )}
           </div>
         )}
 
-        {(phase === 'FAKE' || phase === 'VOTE' || phase === 'REVEAL') && artist && (
+        {(phase === 'FAKE' || phase === 'VOTE' || phase === 'READY_REVEAL' || phase === 'REVEAL') && artist && (
           <div className="sb-turn">
             <div className="sb-turn-art">
               <DrawingView key={tk ?? ''} drawing={drawing} animate={phase === 'FAKE'} />
-              <div className="sb-turn-artist">{t('sketch.drawnBy', { name: nameOf(room, artist) })}</div>
+              <div className="sb-turn-artist">
+                {t('sketch.drawnByLabel')} <Who room={room} uid={artist} />
+              </div>
             </div>
             <div className="sb-turn-side">
               {phase === 'FAKE' && (
                 <>
                   <h1 className="sb-headline">{t('sketch.host.fake')}</h1>
+                  <p className="sb-instruction">{t('sketch.host.fakeHint')}</p>
                   <PlayerChips
                     room={room}
                     done={(uid) =>
@@ -287,6 +322,7 @@ export function HostView({ code, onExit }: HostViewProps) {
               {phase === 'VOTE' && (
                 <>
                   <h1 className="sb-headline">{t('sketch.host.vote')}</h1>
+                  <p className="sb-instruction">{t('sketch.host.voteHint')}</p>
                   <OptionBoard room={room} options={game.options ?? []} reveal={false} />
                   <PlayerChips
                     room={room}
@@ -298,13 +334,22 @@ export function HostView({ code, onExit }: HostViewProps) {
                   />
                 </>
               )}
+              {phase === 'READY_REVEAL' && (
+                <>
+                  <h1 className="sb-headline">{t('sketch.host.readyReveal')}</h1>
+                  <OptionBoard room={room} options={game.options ?? []} reveal={false} />
+                  <button className="sb-btn sb-btn-big sb-btn-reveal" onClick={() => send(revealNow)}>
+                    🎉 {t('sketch.revealBtn')}
+                  </button>
+                </>
+              )}
               {phase === 'REVEAL' && (
                 <>
                   <h1 className="sb-headline">{t('sketch.host.reveal')}</h1>
                   <OptionBoard room={room} options={game.options ?? []} reveal />
                   {(game.truthFinders ?? []).length > 0 && (
                     <p className="sb-muted">
-                      {t('sketch.truthFinders', { names: (game.truthFinders ?? []).map((u) => nameOf(room, u)).join(', ') })}
+                      {t('sketch.truthFinders')} {(game.truthFinders ?? []).map((u) => <Who key={u} room={room} uid={u} />)}
                     </p>
                   )}
                 </>
@@ -322,9 +367,14 @@ export function HostView({ code, onExit }: HostViewProps) {
 
         {phase === 'FINAL' && (
           <div className="sb-stage">
-            <h1 className="sb-headline">
-              {t('sketch.winner', { name: nameOf(room, playersByJoin(room).sort((a, b) => room.players![b].score - room.players![a].score)[0] ?? '') })}
-            </h1>
+            {(() => {
+              const winner = playersByJoin(room).sort((a, b) => room.players![b].score - room.players![a].score)[0] ?? '';
+              return (
+                <h1 className="sb-headline">
+                  <Avatar room={room} uid={winner} className="sb-avatar-huge" /> {t('sketch.winner', { name: nameOf(room, winner) })}
+                </h1>
+              );
+            })()}
             <Leaderboard room={room} />
             <div className="sb-row">
               <button className="sb-btn sb-btn-big" disabled={!canStart} onClick={() => send((r, now) => startGame(r, now, Math.random))}>{t('sketch.playAgain')}</button>

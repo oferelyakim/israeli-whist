@@ -16,6 +16,7 @@ import {
   lobbyGame,
   pauseGame,
   resumeGame,
+  revealNow,
   skipPhase,
   startGame,
   step,
@@ -194,7 +195,15 @@ function testFullGame() {
 
     now += 1000;
     room = apply(room, step(room, now, rng));
-    check(room.game.phase === 'REVEAL', `turn ${turn}: votes in -> reveal`);
+    check(room.game.phase === 'READY_REVEAL', `turn ${turn}: votes in -> waits for the host`);
+    check(room.game.deadline === 0, `turn ${turn}: the reveal gate has no timer`);
+    check(step(room, now + 10 * 60_000, rng) === null, `turn ${turn}: the gate never opens on its own`);
+    check(uids.every((u) => room.players![u].score === (turn === 0 ? 0 : room.players![u].score)), `turn ${turn}: no points before the reveal`);
+    check(revealNow({ ...room, game: { ...room.game, phase: 'VOTE' } }) === null, 'Reveal does nothing outside the gate');
+    room = apply(room, revealNow(room));
+    room = apply(room, step(room, now, rng));
+    check(room.game.phase === 'REVEAL', `turn ${turn}: host presses Reveal -> reveal`);
+    check(room.game.forceAdvance === undefined, `turn ${turn}: the reveal press does not leak into the next phase`);
     for (const uid of uids) {
       check(room.players![uid].score === expected[uid], `turn ${turn}: ${uid} has ${expected[uid]} (got ${room.players![uid].score})`);
     }
@@ -210,10 +219,12 @@ function testFullGame() {
   const round2Prompts = Object.values(room.secret!).map((s) => s.promptId);
   check(round2Prompts.every((id) => !promptIds.includes(id)), 'round 2 prompts are fresh');
 
-  // Round 2: nobody draws; time runs out -> straight to scores.
-  now = room.game.deadline + GRACE_MS;
+  // Round 2: nobody draws. The game waits past the deadline until the host skips.
+  now = room.game.deadline + GRACE_MS + 60_000;
+  check(step(room, now, rng) === null, 'drawing waits for everyone, even after the deadline');
+  room = apply(room, skipPhase(room));
   room = apply(room, step(room, now, rng));
-  check(room.game.phase === 'SCORES', 'no drawings by the deadline -> scores');
+  check(room.game.phase === 'SCORES', 'host skips with no drawings -> scores');
   now += SCORES_MS;
   room = apply(room, step(room, now, rng));
   check(room.game.phase === 'FINAL', 'last round -> final');
@@ -239,18 +250,26 @@ function testPauseSkipDisconnect() {
   room = apply(room, resumeGame(room, now + 100_000));
   check(room.game.deadline === now + 100_000 + (deadline - now - 10_000), 'resume restores the time left');
 
-  // A disconnected player is not waited for.
+  // Drawing waits for everyone, a dropped phone included, until the host skips.
   room = apply(room, { 'players/cal/connected': false });
   room = drawFor(drawFor(room, 'ann'), 'ben');
   now += 101_000;
+  check(step(room, now + 60_000, rng) === null, 'drawing waits for a disconnected player too');
+  room = apply(room, skipPhase(room));
+  check(room.game.forceAdvance === true, 'skip sets the force flag');
   room = apply(room, step(room, now, rng));
-  check(room.game.phase === 'FAKE', 'does not wait for a disconnected player');
+  check(room.game.phase === 'FAKE', 'host continues without the missing drawing');
   check(room.game.turnOrder?.length === 2, 'only drawings that exist get turns');
+  check(room.game.forceAdvance === undefined, 'the force flag is cleared by the transition');
+  check(step(room, now + 1000, rng) === null, 'the next phase does not skip itself');
 
-  // Skip ends the phase now.
-  room = apply(room, skipPhase(room, now));
+  // Skip ends the bluff phase now; with no bluffs there is nothing to vote on.
+  room = apply(room, skipPhase(room));
   room = apply(room, step(room, now, rng));
-  check(room.game.phase === 'REVEAL', 'skip with no fakes -> nothing to vote on -> reveal');
+  check(room.game.phase === 'READY_REVEAL', 'skip with no fakes -> straight to the reveal gate');
+  room = apply(room, skipPhase(room));
+  room = apply(room, step(room, now, rng));
+  check(room.game.phase === 'REVEAL', 'skip at the gate reveals');
 
   // Version guard: every transition bumps the version.
   const v = room.game.version;
