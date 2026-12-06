@@ -974,7 +974,7 @@ games' `RoomLobby` assumes seats, a host who is also a player and a fixed
 player count; none of that fits a TV plus a changing crowd of phones. It reuses
 `firebase-config.ts` (anonymous auth, DB) and the i18n context, nothing else.
 In the menu it sits in `SOLO_GAMES` so it launches through `GameScreen` and the
-Create/Join Room buttons are hidden.
+Create/Join Room buttons are hidden, and the player-count picker is hidden too (whoever joins from a phone is in).
 
 **The anonymous Firebase uid IS the player id.** Anon auth persists per
 browser, so a phone that reloads or drops off wifi signs back in as the same
@@ -986,7 +986,9 @@ uid and finds its name, language and score under `players/{uid}`
 
 `engine/host-engine.ts` is pure: `step(room, now, rng)` returns the next
 multi-path update or null, and the host commands (`startGame`, `pauseGame`,
-`resumeGame`, `skipPhase`, `endGame`, `backToLobby`) do the same. Only the host
+`resumeGame`, `skipPhase`, `revealNow`, `endGame`, `backToLobby`) do the same.
+Phases: LOBBY → DRAW → (per drawing: FAKE → VOTE → READY_REVEAL → REVEAL) →
+SCORES → next round or FINAL. Only the host
 client (`hooks/useHostDriver.ts`) calls them, on a 400 ms tick. Phones write
 only their own `drawings/r{n}/{uid}`, `fakes/{turnKey}/{uid}`,
 `votes/{turnKey}/{uid}`. Because all state is in the DB, a host TV that reloads
@@ -1000,9 +1002,24 @@ resumes mid-round (`reclaimParty` checks `hostUid`).
   test asserts this for every update the engine produces.
 - **No `undefined` in an update** — RTDB rejects it. `nextGame` strips them; the
   test checks.
-- **Timers use the server clock** (`.info/serverTimeOffset`). Phases end when
-  every *connected* eligible player has submitted, or at `deadline + GRACE_MS`
-  so late phone writes still land. Disconnected players are never waited for.
+- **Timers use the server clock** (`.info/serverTimeOffset`). FAKE and VOTE end
+  when every *connected* eligible player has submitted, or at
+  `deadline + GRACE_MS` so late phone writes still land.
+- **DRAW waits for EVERY round player, connected or not, past the deadline.**
+  Player feedback (2026-12-06): drawings must not start appearing while someone
+  is still drawing. At time-up the phones hand in whatever is on the pad; a
+  phone that is asleep or gone is waited for until the host presses "Continue
+  without them" (`skipPhase`). Don't put a deadline cut-off back on DRAW.
+- **READY_REVEAL is a host gate with no timer.** After VOTE (or after FAKE when
+  there is nothing to vote on) the game stops on "All votes are in" until the
+  host presses Reveal (`revealNow`). Points are only written on REVEAL.
+- **Skip is a flag, not a fake deadline.** `skipPhase` sets
+  `game.forceAdvance`, the next tick moves on, and `nextGame` clears the flag
+  so it never leaks into the following phase. The test asserts both.
+- **Avatars** (`AVATARS` in `types.ts`) are emoji, picked on the join form
+  with icons other players hold greyed out. Keep the list to common animals
+  and objects; rarer emoji render as blank boxes on some phones (same issue as
+  the Mahjong confetti).
 - **`useCountdown` computes from props on every render**, not from cached state:
   a cached value showed the previous phase's 0 for a tick after a new deadline
   arrived, and the phone auto-submitted a blank drawing.

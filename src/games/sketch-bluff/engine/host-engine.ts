@@ -80,8 +80,19 @@ function timedOut(game: GameState, now: number, grace: number): boolean {
   return game.deadline > 0 && now >= game.deadline + grace;
 }
 
+function finished(game: GameState, now: number, grace: number): boolean {
+  return game.forceAdvance === true || timedOut(game, now, grace);
+}
+
+/** Players this round who have not handed in a drawing yet, connected or not. */
+export function missingDrawings(room: PartyRoom): string[] {
+  const drawings = room.drawings?.[roundKey(room.game.round)] ?? {};
+  return (room.game.roundPlayers ?? []).filter((uid) => !drawings[uid]);
+}
+
 function nextGame(game: GameState, patch: Partial<GameState>): GameState {
-  const merged: GameState = { ...game, ...patch, version: game.version + 1 };
+  // forceAdvance only ever applies to the phase it was set in.
+  const merged: GameState = { ...game, forceAdvance: undefined, ...patch, version: game.version + 1 };
   // RTDB rejects undefined values; drop them instead of writing them.
   return Object.fromEntries(
     Object.entries(merged).filter(([, v]) => v !== undefined)
@@ -258,10 +269,12 @@ export function step(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null
       return null;
 
     case 'DRAW': {
+      // Nobody sees any drawing until EVERY player has handed one in. When the
+      // clock runs out the phones hand in whatever is on the pad; a phone that
+      // is asleep or gone is waited for until the host presses Skip.
       const drawings = room.drawings?.[roundKey(game.round)] ?? {};
       const players = game.roundPlayers ?? [];
-      const waiting = players.filter((uid) => isConnected(room, uid) && !drawings[uid]);
-      if (waiting.length > 0 && !timedOut(game, now, GRACE_MS)) return null;
+      if (missingDrawings(room).length > 0 && !game.forceAdvance) return null;
       const artists = shuffle(players.filter((uid) => drawings[uid]), rng);
       if (artists.length === 0) return beginScores(game, now);
       return beginFake(room, game, artists, 0, now);
@@ -275,11 +288,13 @@ export function step(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null
       const waiting = (game.roundPlayers ?? []).filter(
         (uid) => uid !== artist && isConnected(room, uid) && !fakes[uid]
       );
-      if (waiting.length > 0 && !timedOut(game, now, GRACE_MS)) return null;
+      if (waiting.length > 0 && !finished(game, now, GRACE_MS)) return null;
 
       const { options, truthFinders } = buildOptions(room, game, rng);
-      // Nothing to choose between (nobody bluffed): straight to the reveal.
-      if (options.length < 2) return beginReveal(room, { ...game, options, truthFinders }, now);
+      // Nothing to choose between (nobody bluffed): wait for the host to reveal.
+      if (options.length < 2) {
+        return { game: nextGame(game, { phase: 'READY_REVEAL', options, truthFinders, deadline: 0 }) };
+      }
       return {
         game: nextGame(game, {
           phase: 'VOTE',
@@ -299,19 +314,23 @@ export function step(room: PartyRoom, now: number, rng: Rng): RoomUpdates | null
       const waiting = (game.roundPlayers ?? []).filter(
         (uid) => uid !== artist && !finders.has(uid) && isConnected(room, uid) && !votes[uid]
       );
-      if (waiting.length > 0 && !timedOut(game, now, GRACE_MS)) return null;
-      return beginReveal(room, game, now);
+      if (waiting.length > 0 && !finished(game, now, GRACE_MS)) return null;
+      return { game: nextGame(game, { phase: 'READY_REVEAL', deadline: 0 }) };
     }
 
+    case 'READY_REVEAL':
+      // Only the host's Reveal button moves on from here.
+      return game.forceAdvance ? beginReveal(room, game, now) : null;
+
     case 'REVEAL': {
-      if (!timedOut(game, now, 0)) return null;
+      if (!finished(game, now, 0)) return null;
       const order = game.turnOrder ?? [];
       if (game.turnIndex + 1 < order.length) return beginFake(room, game, order, game.turnIndex + 1, now);
       return beginScores(game, now);
     }
 
     case 'SCORES': {
-      if (!timedOut(game, now, 0)) return null;
+      if (!finished(game, now, 0)) return null;
       if (game.round < room.settings.rounds) return beginDraw(room, game, game.round + 1, now, rng);
       return { game: nextGame(game, { phase: 'FINAL', deadline: 0 }) };
     }
@@ -346,13 +365,22 @@ export function resumeGame(room: PartyRoom, now: number): RoomUpdates | null {
   };
 }
 
-/** End the current phase now, as if its timer ran out. */
-export function skipPhase(room: PartyRoom, now: number): RoomUpdates | null {
+/**
+ * End the current phase now, whoever is still missing (the next tick moves on).
+ * In DRAW this is "continue without them"; in READY_REVEAL it is the Reveal button.
+ */
+export function skipPhase(room: PartyRoom): RoomUpdates | null {
   const game = room.game;
   if (game.phase === 'LOBBY' || game.phase === 'FINAL') return null;
   return {
-    game: nextGame(game, { paused: false, pausedRemaining: 0, deadline: now - GRACE_MS - 1 }),
+    game: nextGame(game, { paused: false, pausedRemaining: 0, forceAdvance: true }),
   };
+}
+
+/** The host's Reveal button. */
+export function revealNow(room: PartyRoom): RoomUpdates | null {
+  if (room.game.phase !== 'READY_REVEAL') return null;
+  return skipPhase(room);
 }
 
 export function endGame(room: PartyRoom): RoomUpdates | null {
@@ -369,4 +397,30 @@ export function backToLobby(room: PartyRoom): RoomUpdates {
     votes: null,
     realTitles: null,
   };
+}
+
+/** Full length of the current phase's clock in seconds, for progress rings. 0 when untimed. */
+export function phaseTotalSeconds(room: PartyRoom): number {
+  const s = room.settings;
+  switch (room.game.phase) {
+    case 'DRAW': return s.drawSeconds;
+    case 'FAKE': return s.fakeSeconds;
+    case 'VOTE': return s.voteSeconds;
+    case 'REVEAL': return REVEAL_MS / 1000;
+    case 'SCORES': return SCORES_MS / 1000;
+    default: return 0;
+  }
+}
+
+/** Which of the four steps a phase belongs to, for the step indicator. -1 outside a turn. */
+export type FlowStep = 0 | 1 | 2 | 3 | -1;
+export function flowStep(phase: GameState['phase']): FlowStep {
+  switch (phase) {
+    case 'DRAW': return 0;
+    case 'FAKE': return 1;
+    case 'VOTE': return 2;
+    case 'READY_REVEAL':
+    case 'REVEAL': return 3;
+    default: return -1;
+  }
 }
