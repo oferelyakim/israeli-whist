@@ -1,12 +1,13 @@
 # Israeli-Whist (multi-game card app)
 
-Vite + React 19 + TypeScript card-game suite. Sixteen game modes share a common
+Vite + React 19 + TypeScript card-game suite. Seventeen game modes share a common
 lobby/scoring/multiplayer infrastructure: WhistAchim, Yaniv, Quartets,
 Solitaire, Shithead, Israeli Rummy (Rummikub-style), Backgammon, Checkers,
 Mahjong Solitaire (solo tile matching), Word Wonders (solo word crossword),
 Gem Blocks (solo 9x9 block puzzle), Pips (solo domino-fitting puzzle),
 Strands (solo themed word search), Wordle (solo five-letter guessing),
-Woodoku (solo block puzzle), and Escape Room (solo timed puzzle stages).
+Woodoku (solo block puzzle), Escape Room (solo timed puzzle stages), and
+Sketch Bluff (party game: a TV host screen plus phones, see below).
 Woodoku and Escape Room are currently hidden from the menu.
 Multiplayer is built on Firebase Realtime DB; bots run client-side.
 PWA via vite-plugin-pwa.
@@ -958,9 +959,103 @@ When adding any new game (not just an archetype here), there are **five** wiring
 
 Archetype `hint()` and `validate()` return strings like `'escape.padlock.clue.digitAt|3|7'` — a key + pipe-separated params. The Component (not the archetype) splits and calls `t(key, { pos, digit })`. This keeps archetypes pure (no React/i18n dependency) while letting Components localize. Helper signature is `(t: TFn, raw: string) => string` where `TFn = (k: TranslationKey, p?) => string` — using `string` for `k` is a type error because `t` is strictly typed against `TranslationKey`.
 
+## Sketch Bluff (added 2026-12-06)
+
+Family party game at `src/games/sketch-bluff/`, Jackbox-style: a laptop on the
+TV is the HOST (room code, QR, drawings, votes, timer, admin controls), and
+players join from their phones' browsers. Each player draws a secret prompt,
+the others write fake titles, everyone votes for the real one. Hebrew and
+English players play together: every title is shown in both languages.
+
+### Its own rooms, not the seat-based ones
+
+Rooms live under `party/{code}` in the same Realtime DB, NOT `rooms/`. The card
+games' `RoomLobby` assumes seats, a host who is also a player and a fixed
+player count; none of that fits a TV plus a changing crowd of phones. It reuses
+`firebase-config.ts` (anonymous auth, DB) and the i18n context, nothing else.
+In the menu it sits in `SOLO_GAMES` so it launches through `GameScreen` and the
+Create/Join Room buttons are hidden.
+
+**The anonymous Firebase uid IS the player id.** Anon auth persists per
+browser, so a phone that reloads or drops off wifi signs back in as the same
+uid and finds its name, language and score under `players/{uid}`
+(`findMyPlayer` → automatic rejoin). Presence re-arms `onDisconnect` on every
+`.info/connected` reconnect (`watchPresence`).
+
+### The host owns the game; phones only submit
+
+`engine/host-engine.ts` is pure: `step(room, now, rng)` returns the next
+multi-path update or null, and the host commands (`startGame`, `pauseGame`,
+`resumeGame`, `skipPhase`, `endGame`, `backToLobby`) do the same. Only the host
+client (`hooks/useHostDriver.ts`) calls them, on a 400 ms tick. Phones write
+only their own `drawings/r{n}/{uid}`, `fakes/{turnKey}/{uid}`,
+`votes/{turnKey}/{uid}`. Because all state is in the DB, a host TV that reloads
+resumes mid-round (`reclaimParty` checks `hostUid`).
+
+- **`game.version` guards double transitions.** The driver sends at most one
+  update per version and waits for the echo. Every transition must go through
+  `nextGame`, which bumps it.
+- **Never write `secret` and `secret/{uid}` in one update** (or any path and its
+  ancestor) — Firebase rejects overlapping multi-path updates. The regression
+  test asserts this for every update the engine produces.
+- **No `undefined` in an update** — RTDB rejects it. `nextGame` strips them; the
+  test checks.
+- **Timers use the server clock** (`.info/serverTimeOffset`). Phases end when
+  every *connected* eligible player has submitted, or at `deadline + GRACE_MS`
+  so late phone writes still land. Disconnected players are never waited for.
+- **`useCountdown` computes from props on every render**, not from cached state:
+  a cached value showed the previous phase's 0 for a tick after a new deadline
+  arrived, and the phone auto-submitted a blank drawing.
+
+### Translation: every option goes through the same Cloud Function
+
+`functions/src/index.ts` → `partyTranslate` (callable, requires auth). It takes
+one title and returns `{en, he}` rewritten in one plain style by Claude. The
+phone sends its bluff through it before submitting; the host sends each REAL
+title through it too (at the start of FAKE). That is the point: if only the
+fakes were machine-written, the hand-written real prompt would stand out.
+
+If the function is missing or fails, `translateTitle` never throws — the
+bluff goes in untranslated (same text in both slots) and the real title falls
+back to its hand-written pair. The game keeps moving, but in that mode the
+real title IS distinguishable; it is a fallback, not a design.
+
+Deploying the function is manual (CI deploys Hosting only): Blaze plan,
+`firebase functions:secrets:set ANTHROPIC_API_KEY`, then
+`firebase deploy --only functions`.
+
+**DB rules must allow `party/`.** The production rules live in the Firebase
+console, not in this repo (deliberately: adding a `database` block to
+`firebase.json` would make `firebase deploy` overwrite them). If they only
+open `rooms/`, Sketch Bluff fails at create/join with permission-denied.
+
+### Prompts
+
+`data/prompts.ts`, 80 hand-written `{id, en, he}` pairs (TS, not JSON). The
+host deals each player an unused prompt per round and tracks `usedPrompts`
+across games in the same room.
+
+### Local testing with the emulators
+
+`VITE_FIREBASE_EMULATORS=true` (dev builds only) points the app at
+`firebase emulators:start --only database,auth` (9000 / 9099) and the
+functions emulator (5001). Without the functions emulator, translation takes
+the fallback path above.
+
+**Regression test:** `scripts/test-sketch-bluff.mts` plays full games through
+the REAL engine against an in-memory room that applies updates the way
+Firebase does: prompt dealing, waiting rules, truth-equal and duplicate
+bluffs, scoring, pause/resume, skip, disconnects, rounds, play-again.
+```
+./node_modules/.bin/esbuild --bundle scripts/test-sketch-bluff.mts \
+  --platform=node --format=esm --outfile=/tmp/test-sb.mjs \
+  --log-level=warning && node /tmp/test-sb.mjs
+```
+
 ## Things to NOT do
 
 - Don't hardcode tile sizes — use the tier system / CSS custom props.
+- Don't let Sketch Bluff phones advance the game, and don't translate only the bluffs — the real title must go through `partyTranslate` too or it stands out (see "Sketch Bluff" above).
 - Don't validate the builder without sorting first.
 - Don't add new `any` types — fix the pre-existing ones if you touch the file.
 - Don't mock the Firebase room manager in tests — use the real Firebase emulator if you must.

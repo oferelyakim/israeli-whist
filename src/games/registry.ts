@@ -253,6 +253,23 @@ export const GAME_REGISTRY: Partial<Record<GameType, GameConfig>> = {
     GameScreen: lazy(() => import('./wordle/components/WordleScreen')),
     MultiplayerScreen: lazy(() => import('./wordle/components/WordleMultiplayerScreen')),
   },
+  [GameType.SKETCH_BLUFF]: {
+    type: GameType.SKETCH_BLUFF,
+    displayName: 'Sketch Bluff',
+    minPlayers: 2,
+    maxPlayers: 12,
+    defaultPlayers: 4,
+    description: 'Party game: draw, bluff and vote, on the TV with phones',
+    rulesSnippet: [
+      'Host on a laptop or TV, everyone joins from their phone',
+      'Each player draws a secret prompt',
+      'Everyone else writes a fake title for the drawing',
+      'Vote for the real title: points for finding it and for fooling others',
+      'Pick Hebrew or English: every title shows in both',
+    ],
+    GameScreen: lazy(() => import('./sketch-bluff/components/SketchBluffScreen')),
+    MultiplayerScreen: lazy(() => import('./sketch-bluff/components/SketchBluffMultiplayerScreen')),
+  },
   [GameType.CHECKERS]: {
     type: GameType.CHECKERS,
     displayName: 'registry.checkers.name',

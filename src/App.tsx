@@ -6,6 +6,7 @@ import { saveSession, loadSession, clearSession } from './multiplayer/session';
 import { useTranslation } from './i18n/LanguageContext';
 import { useVersionCheck } from './hooks/useVersionCheck';
 import { UpdateBanner } from './components/common/UpdateBanner';
+import { detectPartyEntry } from './games/sketch-bluff/entry';
 
 // Lazy-load RoomLobby (it imports Firebase)
 const RoomLobby = lazy(() =>
@@ -33,9 +34,12 @@ function ReconnectingFallback() {
 
 export function App() {
   const updateAvailable = useVersionCheck();
-  const [screen, setScreen] = useState<AppScreen>('menu');
-  const [selectedGame, setSelectedGame] = useState<GameType>(GameType.WHIST);
-  const [gameSettings, setGameSettings] = useState<any>(null);
+  // A scanned Sketch Bluff QR, or a TV/phone reloading mid-party, opens the
+  // party game directly instead of the menu.
+  const [partyEntry] = useState(detectPartyEntry);
+  const [screen, setScreen] = useState<AppScreen>(partyEntry ? 'game' : 'menu');
+  const [selectedGame, setSelectedGame] = useState<GameType>(partyEntry ? GameType.SKETCH_BLUFF : GameType.WHIST);
+  const [gameSettings, setGameSettings] = useState<any>(partyEntry);
   const [roomInfo, setRoomInfo] = useState<{
     roomId: string;
     uid: string;
@@ -48,6 +52,7 @@ export function App() {
   useEffect(() => {
     if (recoveryAttemptedRef.current) return;
     recoveryAttemptedRef.current = true;
+    if (partyEntry) return; // the party game restores its own session
 
     const session = loadSession();
     if (!session) return;
@@ -101,7 +106,7 @@ export function App() {
         setScreen('menu');
       }
     })();
-  }, []);
+  }, [partyEntry]);
 
   // ─── Handlers ──────────────────────────────────────────────────────────
 

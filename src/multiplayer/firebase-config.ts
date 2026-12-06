@@ -1,9 +1,9 @@
 import type { FirebaseApp } from 'firebase/app';
 import { initializeApp } from 'firebase/app';
 import type { Database } from 'firebase/database';
-import { getDatabase } from 'firebase/database';
+import { connectDatabaseEmulator, getDatabase } from 'firebase/database';
 import type { Auth } from 'firebase/auth';
-import { getAuth, signInAnonymously } from 'firebase/auth';
+import { connectAuthEmulator, getAuth, signInAnonymously } from 'firebase/auth';
 
 let app: FirebaseApp | null = null;
 let db: Database | null = null;
@@ -54,7 +54,18 @@ export function initFirebase(): { app: FirebaseApp; db: Database; auth: Auth } {
   db = getDatabase(app);
   auth = getAuth(app);
 
+  // Local testing against `firebase emulators:start` (VITE_FIREBASE_EMULATORS=true
+  // in .env.local). Never set in the deployed build.
+  if (usingEmulators()) {
+    connectDatabaseEmulator(db, '127.0.0.1', 9000);
+    connectAuthEmulator(auth, 'http://127.0.0.1:9099', { disableWarnings: true });
+  }
+
   return { app, db, auth };
+}
+
+export function usingEmulators(): boolean {
+  return import.meta.env.DEV && import.meta.env.VITE_FIREBASE_EMULATORS === 'true';
 }
 
 export async function signInAnon(): Promise<string> {

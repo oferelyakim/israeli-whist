@@ -22,6 +22,7 @@ const COLOURS: Partial<Record<GameType, string>> = {
   [GameType.PIPS]: '138 127 232',
   [GameType.STRANDS]: '242 196 61',
   [GameType.WORDLE]: '106 170 100',
+  [GameType.SKETCH_BLUFF]: '255 92 138',
 };
 
 /** Falls back to the muted text colour for a game with no entry. */
